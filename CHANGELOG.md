@@ -1,5 +1,14 @@
 # Änderungen
 
+## 0.5.0
+- **Sicherung und Wiederherstellung** (neuer Reiter „Sicherung“): alle Daten der Lösungen (Open WebUI, Wissensdatenbanken, Hermes-Profile, Hindsight, n8n, Zertifikate, eigene Lösungen) plus die Formica-Einstellungen mit allen Schlüsseln und Konten. Modelle und Caches werden ausgelassen.
+- Konsistent: die Dienste werden für die Sicherung kurz angehalten
+- Zeitplan (täglich zur eingestellten Uhrzeit), Aufbewahrung hier und am Ziel, Sicherung vor jedem Formica-Update
+- Verschlüsselung mit AES-256 (Passwort), Prüfung des Passworts vor dem Wiederherstellen
+- Kopie nach SMB (Windows-Freigabe, NAS), SFTP, S3 oder WebDAV über rclone, mit „Ziel testen“
+- Wiederherstellen einzelner Bereiche oder alles, auch auf einem neuen Server (mit Einstellungen und Konten); ausgepackt wird neben den alten Daten, ersetzt wird erst bei vollständigem Archiv
+- Übersicht zeigt die letzte Sicherung
+
 ## 0.4.6
 - **Mehrere Konten** für die Formica-Verwaltung (Einstellungen → Konten), Rollen „Admin“ und „Nur lesen“. Das bisherige Passwort wird zum Konto `admin`; Anmelden ohne Benutzernamen geht weiter.
 - **Anmeldung mit Microsoft Entra ID** (OpenID Connect mit PKCE): Admins werden über ihre E-Mail oder über eine Entra-Gruppe erkannt (Admin- und Nur-lesen-Gruppe). Ein Admin mit Passwort bleibt als Notzugang.

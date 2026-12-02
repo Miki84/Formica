@@ -265,6 +265,7 @@
     <button data-t="solutions">Lösungen</button>
     <button data-t="monitor">Monitor</button>
     <button data-t="settings">Einstellungen</button>
+    <button data-t="backup">Sicherung</button>
     <button data-t="logs">Logs</button>
     <button data-t="files">Dateien</button>
   </nav>
@@ -304,8 +305,8 @@
 
     <div class="grid">
       <div class="card"><h2>Backup</h2>
-        <div class="checks"><div class="chk"><span class="dot"></span><div><b>Restore-Punkte</b><div class="muted small">Sicherung und Wiederherstellung je Lösung, lokal, SFTP oder S3, mit Zeitplan. Kommt mit Formica 0.5.</div></div></div>
-          <div class="chk"><span class="dot ok"></span><div><b>Bis dahin</b><div class="muted small">Die ganze VM mit dem Proxmox Backup Server sichern.</div></div></div></div></div>
+        <div class="checks" id="ck-backup"><div class="chk"><span class="dot"></span><div><b>Sicherung</b><div class="muted small">…</div></div></div></div>
+        <button class="btn small" style="margin-top:8px" onclick="switchTab('backup')">Sicherung öffnen</button></div>
       <div class="card"><h2>Modell-Backend</h2>
         <dl class="kv"><dt>Adresse</dt><dd id="o-backend" class="small"></dd><dt>Status</dt><dd id="o-bstate">…</dd></dl>
         <div id="o-models" style="margin-top:8px"></div></div>
@@ -559,6 +560,35 @@
   </section>
 
   <!-- Logs -->
+  <section id="t-backup" class="hidden stack">
+    <div class="card"><h2>Sicherungen</h2>
+      <p class="hint">Eine Sicherung enthält alle Daten der Lösungen (Open WebUI mit Benutzern und Chats, Wissensdatenbanken, Hermes-Profile, Hindsight, n8n, Zertifikate, eigene Lösungen) und die Formica-Einstellungen mit allen Schlüsseln und Konten. Modelle und Caches werden nicht gesichert, sie laden beim Start neu. Für eine stimmige Sicherung hält Formica die Dienste kurz an (meist unter einer Minute).</p>
+      <div class="flex" style="gap:8px;margin:10px 0"><button class="btn primary" onclick="backupNow()">Jetzt sichern</button>
+        <button class="btn" onclick="loadBackups(true)">Sicherungen am Ziel anzeigen</button><span class="muted small" id="bk-last"></span></div>
+      <div id="bk-list"></div>
+      <div id="bk-restore" class="hidden" style="margin-top:12px"></div>
+    </div>
+    <div class="card"><h2>Zeitplan und Ziel</h2>
+      <form onsubmit="return false" class="stack">
+        <div class="row"><label class="lbl" for="backup.enabled">Täglich sichern</label><div><input type="checkbox" id="backup.enabled"> um <input type="text" id="backup.time" placeholder="02:30" style="max-width:90px"> Uhr</div></div>
+        <div class="row"><label class="lbl" for="backup.keep_local">Hier aufbewahren</label><div><input type="number" id="backup.keep_local" min="1" style="max-width:90px"> Sicherungen <span class="hint">in /opt/formica/backups</span></div></div>
+        <div class="row"><label class="lbl" for="backup.before_update">Vor jedem Formica-Update</label><div><input type="checkbox" id="backup.before_update"> erst sichern</div></div>
+        <div class="row"><label class="lbl" for="backup.password">Verschlüsseln</label><div><input type="password" id="backup.password" autocomplete="new-password"><div class="hint">AES-256. Ohne dieses Passwort lässt sich die Sicherung nicht wiederherstellen: getrennt aufbewahren (z. B. Passwort-Tresor). Leer = unverschlüsselt.</div></div></div>
+        <div class="row"><label class="lbl" for="backup.target">Zusätzlich kopieren nach</label><div><select id="backup.target" onchange="bkVis()" style="max-width:260px"><option value="none">nur auf diesem Server</option><option value="smb">Windows-Freigabe / NAS (SMB)</option><option value="sftp">SFTP</option><option value="s3">S3 (MinIO, Wasabi, AWS …)</option><option value="webdav">WebDAV (Nextcloud …)</option></select></div></div>
+        <div class="row bk-t bk-smb bk-sftp bk-webdav"><label class="lbl" for="backup.host">Server</label><div><input type="text" id="backup.host" placeholder="nas.cpbau.local bzw. https://cloud…/remote.php/dav/files/user"> <input type="number" id="backup.port" placeholder="Port" style="max-width:100px"></div></div>
+        <div class="row bk-t bk-smb"><label class="lbl" for="backup.domain">Domäne</label><div><input type="text" id="backup.domain" placeholder="CPBAU"></div></div>
+        <div class="row bk-t bk-s3"><label class="lbl" for="backup.s3_endpoint">S3-Endpunkt</label><div><input type="text" id="backup.s3_endpoint" placeholder="https://s3.example.com"> <input type="text" id="backup.s3_region" placeholder="Region" style="max-width:140px"> <select id="backup.s3_provider" style="max-width:140px"><option>Other</option><option>Minio</option><option>AWS</option><option>Wasabi</option><option>Ceph</option><option>Synology</option></select></div></div>
+        <div class="row bk-t bk-s3"><label class="lbl" for="backup.s3_bucket">Bucket</label><div><input type="text" id="backup.s3_bucket"></div></div>
+        <div class="row bk-t bk-smb bk-sftp bk-webdav bk-s3"><label class="lbl" for="backup.user">Benutzer / Access Key</label><div><input type="text" id="backup.user"></div></div>
+        <div class="row bk-t bk-smb bk-sftp bk-webdav bk-s3"><label class="lbl" for="backup.secret">Passwort / Secret Key</label><div><input type="password" id="backup.secret" autocomplete="new-password"></div></div>
+        <div class="row bk-t bk-smb bk-sftp bk-webdav bk-s3"><label class="lbl" for="backup.path">Ordner</label><div><input type="text" id="backup.path" placeholder="SMB: freigabe/formica · sonst: formica"></div></div>
+        <div class="row bk-t bk-smb bk-sftp bk-webdav bk-s3"><label class="lbl" for="backup.keep_remote">Dort aufbewahren</label><div><input type="number" id="backup.keep_remote" min="1" style="max-width:90px"> Sicherungen</div></div>
+        <div class="flex"><button class="btn primary" onclick="saveBackup()">Speichern</button><button class="btn bk-t bk-smb bk-sftp bk-webdav bk-s3" onclick="testTarget()">Ziel testen</button></div>
+        <div id="bk-msg"></div>
+      </form>
+    </div>
+  </section>
+
   <section id="t-logs" class="hidden card">
     <div class="flex"><select id="log-svc" style="max-width:240px"></select>
       <select id="log-lines" style="max-width:120px"><option>100</option><option selected>300</option><option>1000</option><option>5000</option></select>
@@ -631,10 +661,11 @@ $("tabs").addEventListener("click", (e) => { const t = e.target.dataset.t; if (t
 function switchTab(t) {
   TAB = t;
   for (const b of $("tabs").children) b.classList.toggle("on", b.dataset.t === t);
-  for (const id of ["overview", "solutions", "monitor", "settings", "logs", "files"]) $("t-" + id).classList.toggle("hidden", id !== t);
+  for (const id of ["overview", "solutions", "monitor", "settings", "backup", "logs", "files"]) $("t-" + id).classList.toggle("hidden", id !== t);
   if (t === "overview") loadCockpit();
   if (t === "solutions") loadSolutions();
   if (t === "settings") loadAdmins();
+  if (t === "backup") loadBackups(false);
   if (t === "monitor") monTick();
   if (t === "files") loadFiles();
   if (t === "logs" && $("log-svc").value) loadLogs();
@@ -656,6 +687,8 @@ async function loadConfig() {
   for (const r2 of document.querySelectorAll("input[name=access]")) r2.checked = r2.value === CFG.general.access;
   accessVisibility();
   embedVisibility();
+  for (const k of ["password", "secret"]) { $("backup." + k).value = ""; $("backup." + k).placeholder = CFG.backup[k + "_set"] ? "gespeichert – leer lassen, um es zu behalten" : ""; }
+  bkVis();
   $("sso.client_secret").value = "";
   $("sso.client_secret").placeholder = CFG.sso.client_secret_set ? "gespeichert – leer lassen, um ihn zu behalten" : "";
   $("sso-redirect").textContent = (CFG.sso.base_url || "https://…").replace(/\/$/, "") + "/auth/callback";
@@ -747,7 +780,7 @@ function accessVisibility() {
   document.querySelectorAll(".acc-internal").forEach(e => e.classList.toggle("hidden", a !== "internal"));
 }
 function formData() {
-  const d = { general: {}, backend: {}, rag: {}, chat: {}, users: {}, sso: {} };
+  const d = { general: {}, backend: {}, rag: {}, chat: {}, users: {}, sso: {}, backup: {} };
   for (const el of fields()) {
     const [sec, key] = el.id.split(".");
     d[sec][key] = el.type === "checkbox" ? el.checked : (el.type === "number" ? Number(el.value) : el.value);
@@ -770,6 +803,55 @@ async function testBackend() {
   $("t-res").innerHTML = r.ok
     ? `<div class="msg ok">Verbunden mit ${esc(r.url)}. Modelle: ${r.models.map(m => `<span class="tag">${esc(m)}</span>`).join("") || "keine"}</div>`
     : `<div class="msg bad">${esc(r.error)}</div>`;
+}
+function bkVis() { const t = $("backup.target").value; document.querySelectorAll(".bk-t").forEach((e) => e.classList.toggle("hidden", !e.classList.contains("bk-" + t))); }
+let BK = null;
+async function loadBackups(remote) {
+  const r = BK = await api("/api/backups" + (remote ? "?remote=1" : ""));
+  $("bk-last").textContent = r.last ? `Letzte Sicherung: ${r.last.id.replace(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d).*/, "$3.$2.$1 $4:$5")}` : "Noch keine Sicherung.";
+  const fmt = (id) => id.replace(/(\d{4})(\d\d)(\d\d)-(\d\d)(\d\d)(\d\d)/, "$3.$2.$1 $4:$5");
+  const local = (r.local || []).map((b) => `<tr><td>${fmt(b.id)}</td><td>${esc(b.reason || "")}</td><td>${b.volumes.length} Volumes${b.encrypted ? " · verschlüsselt" : ""}${b.complete === false ? ' · <span class="bad">unvollständig</span>' : ""}</td><td>${fmtBytes(b.size)}</td><td>v${esc(b.version || "")}</td><td><button class="btn small" onclick="restoreDlg('${b.id}', false)">Wiederherstellen</button><button class="btn small" onclick="bkDel('${b.id}')">Löschen</button></td></tr>`).join("");
+  let rem = "";
+  if (remote) rem = r.remote_error ? `<p class="small bad">Ziel: ${esc(r.remote_error)}</p>` : `<h3 class="small muted" style="margin-top:12px">Am Ziel (${esc(r.target)})</h3><table class="req">${(r.remote || []).map((id) => `<tr><td>${fmt(id)}</td><td><button class="btn small" onclick="restoreDlg('${id}', true)">Wiederherstellen</button></td></tr>`).join("") || "<tr><td>keine</td></tr>"}</table>`;
+  $("bk-list").innerHTML = (local ? `<table class="req"><tr><th>Zeitpunkt</th><th>Anlass</th><th>Inhalt</th><th>Größe</th><th>Version</th><th></th></tr>${local}</table>` : '<p class="muted small">Auf diesem Server liegen keine Sicherungen.</p>') + rem;
+}
+function restoreDlg(id, remote) {
+  const b = (BK.local || []).find((x) => x.id === id);
+  const vols = b ? b.volumes.map((v) => v.name) : BK.volumes.map((v) => v.name);
+  const label = (n) => (BK.volumes.find((v) => v.name === n) || {}).label || n;
+  const box = $("bk-restore"); box.classList.remove("hidden");
+  box.innerHTML = `<div class="msg warn"><b>Wiederherstellen ${id}${remote ? " (vom Ziel)" : ""}</b><br>Die gewählten Daten werden durch den Stand der Sicherung ersetzt, Änderungen seitdem gehen verloren. Die Dienste sind dabei einige Minuten nicht erreichbar.
+    <div style="margin:8px 0">${vols.map((v) => `<label style="display:block"><input type="checkbox" class="rs-vol" value="${esc(v)}" checked> ${esc(label(v))} <span class="muted small">(${esc(v)})</span></label>`).join("")}
+    <label style="display:block;margin-top:6px"><input type="checkbox" id="rs-cfg"> auch die Formica-Einstellungen, Schlüssel und Konten (bei einem neuen Server nötig)</label></div>
+    <button class="btn primary" onclick="restoreGo('${id}', ${remote})">Jetzt wiederherstellen</button> <button class="btn" onclick="$('bk-restore').classList.add('hidden')">Abbrechen</button></div>`;
+}
+async function restoreGo(id, remote) {
+  const volumes = [...document.querySelectorAll(".rs-vol:checked")].map((e) => e.value);
+  if (!confirm(`Sicherung ${id} wirklich wiederherstellen?`)) return;
+  const r = await api("/api/backup/restore", { id, remote, volumes, config: $("rs-cfg").checked });
+  if (!r.ok) return alert(r.error);
+  $("bk-restore").classList.add("hidden"); switchTab("overview"); pollJob();
+}
+async function backupNow() {
+  const r = await api("/api/backup/run", {});
+  if (!r.ok) return alert(r.error);
+  switchTab("overview"); pollJob();
+}
+async function bkDel(id) { if (!confirm(`Sicherung ${id} hier löschen?`)) return; await api("/api/backup/delete", { id }); loadBackups(false); }
+async function saveBackup() {
+  const d = { backup: {} };
+  for (const el of fields().filter((e) => e.id.startsWith("backup."))) d.backup[el.id.slice(7)] = el.type === "checkbox" ? el.checked : (el.type === "number" ? Number(el.value) : el.value);
+  const r = await api("/api/config", d);
+  if (r._status !== 200) return msg("bk-msg", "bad", r.error);
+  const errs = (r.errors || []).filter((e) => e.startsWith("Sicherung"));
+  msg("bk-msg", errs.length ? "warn" : "ok", errs.length ? "Gespeichert, aber:" : "Gespeichert. Wirkt sofort.", errs);
+  await loadConfig();
+}
+async function testTarget() {
+  await saveBackup();
+  msg("bk-msg", "", "Teste das Ziel …");
+  const r = await api("/api/backup/test", {});
+  msg("bk-msg", r.ok ? "ok" : "bad", r.ok ? "Ziel erreichbar, Ordner beschreibbar." : "Ziel nicht erreichbar: " + (r.output || r.error || ""));
 }
 async function loadAdmins() {
   const r = await api("/api/admins");
@@ -832,6 +914,8 @@ async function loadCockpit() {
       <div class="foot">${stPill(x.state)}
         ${x.url && x.state !== "available" ? `<a class="btn small" href="${esc(x.url)}" target="_blank" rel="noopener">Öffnen ↗</a>` : x.state === "available" ? `<button class="btn small" onclick="gotoSolution('${x.id}')">Aktivieren</button>` : ""}</div></div>`).join("")
     + `<div class="sol add" onclick="switchTab('solutions');$('s-custom').scrollIntoView({behavior:'smooth'})"><div class="ico" style="background:none;color:inherit">${ico("plus")}</div><h3>Deine eigene Lösung</h3><p>Einen beliebigen Container einbinden</p></div>`;
+  const bk = c.backup || {}, bl = bk.last;
+  $("ck-backup").innerHTML = `<div class="chk"><span class="dot ${bl && Date.now() / 1000 - bl.at < 2 * 86400 ? "ok" : bl ? "warn" : ""}"></span><div><b>${bl ? "Letzte Sicherung " + new Date(bl.at * 1000).toLocaleString("de-DE") : "Noch keine Sicherung"}</b><div class="muted small">${bk.enabled ? "täglich um " + esc(bk.time) + " Uhr" : "kein Zeitplan"}${bk.target && bk.target !== "none" ? " · Kopie nach " + esc(bk.target.toUpperCase()) : " · nur auf diesem Server"}${bk.encrypted ? " · verschlüsselt" : ""}</div></div></div>`;
   const h = c.host || {}, pct = (u, t) => t ? Math.round(100 * u / t) : null;
   const meters = [["CPU", h.cpu_pct != null ? Math.round(h.cpu_pct) : null, "var(--c2)"], ["RAM", pct(h.ram_used, h.ram_total), "var(--mem)"],
     ["GPU", c.gpu != null ? Math.round(c.gpu) : null, "var(--c0)"], ["Speicher", pct(h.disk_used, h.disk_total), "var(--c1)"]];
@@ -1072,7 +1156,8 @@ async function selfUpdate() {
   const r = await api("/api/self-update", {});
   if (!r.ok) { $("upd-info").innerHTML = `<span style="color:var(--bad)">${esc(r.error)}</span>`; return; }
   $("upd-btn").disabled = true;
-  $("upd-info").innerHTML = '<span class="dot busy"></span> Formica wird aktualisiert … die Seite lädt danach neu.';
+  $("upd-info").innerHTML = r.backup_first ? '<span class="dot busy"></span> Erst Sicherung, dann Update … die Seite lädt danach neu.' : '<span class="dot busy"></span> Formica wird aktualisiert … die Seite lädt danach neu.';
+  if (r.backup_first) pollJob();
   const old = VERSION, t0 = Date.now();
   const poll = async () => {
     try {
@@ -1081,7 +1166,7 @@ async function selfUpdate() {
     } catch (e) { /* während des Neustarts nicht erreichbar */ }
     try { const l = await (await fetch("/api/update-log", { cache: "no-store" })).json();
           if (l.log) { $("upd-log").classList.remove("hidden"); $("upd-log").textContent = l.log; } } catch (e) {}
-    if (Date.now() - t0 > 6 * 60 * 1000) { $("upd-info").innerHTML = '<span style="color:var(--bad)">Das Update dauert ungewöhnlich lange. Log siehe unten.</span>'; $("upd-btn").disabled = false; return; }
+    if (Date.now() - t0 > (r.backup_first ? 90 : 6) * 60 * 1000) { $("upd-info").innerHTML = '<span style="color:var(--bad)">Das Update dauert ungewöhnlich lange. Log siehe unten.</span>'; $("upd-btn").disabled = false; return; }
     setTimeout(poll, 3000);
   };
   setTimeout(poll, 4000);

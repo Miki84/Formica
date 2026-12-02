@@ -199,6 +199,18 @@ DEFAULTS = {
         "admin_port": 8443,
         "admin_sub": "formica",
     },
+    "backup": {
+        "enabled": False,        # nightly by schedule
+        "time": "02:30",
+        "keep_local": 7,         # backup sets kept on this server
+        "before_update": True,   # a backup before every Formica update
+        "password": "",          # encrypts the archives (AES-256, openssl); empty = unencrypted
+        "target": "none",        # none | sftp | smb | s3 | webdav: copy every set there
+        "host": "", "port": 0, "user": "", "secret": "", "path": "",
+        "domain": "",            # smb
+        "s3_provider": "Other", "s3_endpoint": "", "s3_region": "", "s3_bucket": "",
+        "keep_remote": 30,
+    },
     "sso": {                     # sign-in of the Formica admins with Microsoft Entra ID (OpenID Connect)
         "enabled": False,
         "tenant": "",            # directory (tenant) ID
@@ -322,6 +334,10 @@ def public_config(cfg: dict) -> dict:
     out["rag"] = dict(cfg["rag"])
     out["rag"]["embedding_key_set"] = bool(out["rag"].get("embedding_key"))
     out["rag"]["embedding_key"] = ""
+    out["backup"] = dict(cfg["backup"])
+    for k in ("password", "secret"):
+        out["backup"][k + "_set"] = bool(out["backup"].get(k))
+        out["backup"][k] = ""
     out["sso"] = dict(cfg["sso"])
     out["sso"]["client_secret_set"] = bool(out["sso"].get("client_secret"))
     out["sso"]["client_secret"] = ""
@@ -500,6 +516,16 @@ def validate(cfg: dict) -> list[str]:
             errs.append(f"Ungültiger Port: {g[k]}")
     if not cfg["backend"]["url"]:
         errs.append("Bitte die Adresse des Modell-Backends (MyrmidLM-Master) angeben.")
+    bk = cfg["backup"]
+    if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", bk.get("time") or ""):
+        errs.append("Sicherung: Uhrzeit im Format 02:30.")
+    if bk["target"] not in ("none", "sftp", "smb", "s3", "webdav"):
+        errs.append("Sicherung: unbekanntes Ziel.")
+    elif bk["target"] != "none":
+        need = {"sftp": ("host", "user", "secret"), "smb": ("host", "user", "secret", "path"),
+                "webdav": ("host",), "s3": ("user", "secret", "s3_bucket")}[bk["target"]]
+        if any(not bk.get(k) for k in need):
+            errs.append("Sicherung: Zugangsdaten des Ziels unvollständig.")
     so = cfg["sso"]
     if so["enabled"]:
         for k, label in (("tenant", "Verzeichnis-ID (Tenant)"), ("client_id", "Anwendungs-ID (Client)"),
@@ -1151,6 +1177,16 @@ class Job:
     def _run(self, steps):
         ok = True
         for cmd in steps:
+            if callable(cmd):  # a step in Python (backup, restore): logs through the job
+                try:
+                    if cmd(self.lines.append) is False:
+                        ok = False
+                        break
+                except Exception as e:  # noqa: BLE001 - shown in the job log
+                    ok = False
+                    self.lines.append(f"Fehler: {e}")
+                    break
+                continue
             shown = ["docker", "compose", *cmd[6:]] if cmd[:2] == ["docker", "compose"] else cmd
             self.lines.append("$ " + " ".join(shown))
             try:
@@ -1202,6 +1238,294 @@ def apply_stack(pull: bool = False) -> bool:
         save_config(c)
 
     return JOB.start("Aktualisieren" if pull else "Übernehmen", steps, done)
+
+
+# --------------------------------------------------------------------------
+# Backup and restore
+# --------------------------------------------------------------------------
+
+BACKUPS = HOME / "backups"
+# re-downloadable on the next start: not worth the space
+BACKUP_SKIP = {"embeddings_models", "whisper_models", "images_models", "hindsight_cache", "caddy_config"}
+HELPER = "alpine:3"  # tar inside the volumes
+RCLONE = "rclone/rclone:latest"
+VOLUME_LABEL = {"postgres_data": "Open WebUI (Benutzer, Chats)", "openwebui_data": "Open WebUI (Dateien, Uploads)",
+                "qdrant_data": "Wissensdatenbanken (Vektoren)", "hermes_data": "Hermes (Profile, Gedächtnis, Skills)",
+                "hindsight_db": "Hindsight (Langzeitgedächtnis)", "n8n_data": "n8n (Workflows)",
+                "files_data": "Erzeugte Dateien", "caddy_data": "Zertifikate (Caddy)"}
+
+
+def stack_volumes() -> list[str]:
+    """Formica's Docker volumes (short names), without the re-downloadable ones."""
+    code, out = run(["docker", "volume", "ls", "--filter", f"label=com.docker.compose.project={PROJECT}",
+                     "--format", "{{.Name}}"], timeout=20)
+    names = [n.strip()[len(PROJECT) + 1:] for n in out.splitlines() if n.strip().startswith(PROJECT + "_")] if code == 0 else []
+    return sorted(n for n in names if n not in BACKUP_SKIP)
+
+
+def rclone_env(b: dict) -> dict:
+    """The backup target as an rclone remote named T, given as environment."""
+    t = b["target"]
+    env = {"RCLONE_CONFIG_T_TYPE": t}
+    if t == "sftp":
+        env.update(RCLONE_CONFIG_T_HOST=b["host"], RCLONE_CONFIG_T_USER=b["user"],
+                   RCLONE_CONFIG_T_PORT=str(b.get("port") or 22), RCLONE_CONFIG_T_PASS=b["secret"],
+                   RCLONE_CONFIG_T_SHELL_TYPE="unix")
+    elif t == "smb":
+        env.update(RCLONE_CONFIG_T_HOST=b["host"], RCLONE_CONFIG_T_USER=b["user"], RCLONE_CONFIG_T_PASS=b["secret"],
+                   RCLONE_CONFIG_T_DOMAIN=b.get("domain") or "WORKGROUP")
+        if b.get("port"):
+            env["RCLONE_CONFIG_T_PORT"] = str(b["port"])
+    elif t == "webdav":
+        env.update(RCLONE_CONFIG_T_URL=b["host"], RCLONE_CONFIG_T_USER=b["user"], RCLONE_CONFIG_T_PASS=b["secret"],
+                   RCLONE_CONFIG_T_VENDOR="other")
+    elif t == "s3":
+        env.update(RCLONE_CONFIG_T_PROVIDER=b.get("s3_provider") or "Other", RCLONE_CONFIG_T_ACCESS_KEY_ID=b["user"],
+                   RCLONE_CONFIG_T_SECRET_ACCESS_KEY=b["secret"], RCLONE_CONFIG_T_ENDPOINT=b.get("s3_endpoint") or "",
+                   RCLONE_CONFIG_T_REGION=b.get("s3_region") or "", RCLONE_CONFIG_T_NO_CHECK_BUCKET="true")
+    return env
+
+
+def rclone_path(b: dict, sub: str = "") -> str:
+    base = b.get("path", "").strip("/")
+    if b["target"] == "s3":
+        base = "/".join(x for x in (b.get("s3_bucket", "").strip("/"), base) if x)
+    return "T:" + "/".join(x for x in (base, sub) if x)
+
+
+def rclone(b: dict, *args: str, mounts: list | None = None, timeout: int = 3600) -> tuple[int, str]:
+    """rclone in a container; passwords are obscured first (rclone wants them so for sftp/smb/webdav)."""
+    env = rclone_env(b)
+    if "RCLONE_CONFIG_T_PASS" in env and env["RCLONE_CONFIG_T_PASS"]:
+        code, out = run(["docker", "run", "--rm", RCLONE, "obscure", env["RCLONE_CONFIG_T_PASS"]], timeout=120)
+        if code:
+            return code, out
+        env["RCLONE_CONFIG_T_PASS"] = out.strip().splitlines()[-1]
+    cmd = ["docker", "run", "--rm"]
+    for k, v in env.items():
+        cmd += ["-e", f"{k}={v}"]
+    for m in mounts or []:
+        cmd += ["-v", m]
+    return run(cmd + [RCLONE, *args], timeout=timeout)
+
+
+def _pipe(producer: list, consumer: list, log, env: dict | None = None) -> bool:
+    """producer | consumer, both as processes (openssl here, tar in a container)."""
+    p1 = subprocess.Popen(producer, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env)
+    p2 = subprocess.Popen(consumer, stdin=p1.stdout, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    p1.stdout.close()
+    out2, err2 = p2.communicate()
+    err1 = p1.stderr.read()
+    p1.wait()
+    for e in (err1, err2):
+        if e and e.strip():
+            log(e.decode(errors="replace").strip()[-500:])
+    return p1.returncode == 0 and p2.returncode == 0
+
+
+def backup_sets(local: bool = True) -> list[dict]:
+    out = []
+    if local and BACKUPS.exists():
+        for d in sorted(BACKUPS.iterdir(), reverse=True):
+            m = d / "manifest.json"
+            if d.is_dir() and m.exists():
+                try:
+                    info = json.loads(m.read_text())
+                except ValueError:
+                    continue
+                info["size"] = sum(f.stat().st_size for f in d.iterdir() if f.is_file())
+                out.append(info)
+    return out
+
+
+def remote_sets(b: dict) -> tuple[list, str]:
+    code, out = rclone(b, "lsf", "--dirs-only", rclone_path(b), timeout=120)
+    if code:
+        return [], out.strip()[-300:]
+    return sorted((x.strip("/") for x in out.split() if re.match(r"^\d{8}-\d{6}/?$", x.strip())), reverse=True), ""
+
+
+def backup_job(reason: str = "manuell"):
+    """The steps of one backup: stop, archive every volume (+ config), start, copy, prune."""
+    def step(log) -> bool:
+        cfg = load_config()
+        b = cfg["backup"]
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        dest = BACKUPS / stamp
+        dest.mkdir(parents=True, exist_ok=True)
+        vols = stack_volumes()
+        enc = bool(b.get("password"))
+        envp = {**os.environ, "FORMICA_BACKUP_PW": b.get("password") or ""}
+        ssl = ["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-salt", "-pass", "env:FORMICA_BACKUP_PW"]
+        log(f"Sicherung {stamp} ({reason}): {len(vols)} Volumes{', verschlüsselt' if enc else ''}")
+        # config.json holds every key and password: it is part of the set (encrypted if a password is set)
+        if enc:
+            r = subprocess.run(ssl + ["-in", str(CONFIG), "-out", str(dest / "config.json.enc")], env=envp,
+                               capture_output=True, text=True)
+            if r.returncode:
+                log(r.stderr)
+                return False
+        else:
+            shutil.copy2(CONFIG, dest / "config.json")
+            os.chmod(dest / "config.json", 0o600)
+        log("Dienste anhalten (konsistente Sicherung)")
+        code, out = run(compose_cmd("stop"), timeout=600)
+        if code:
+            log(out)
+        ok, done = True, []
+        try:
+            for v in vols:
+                name = f"{v}.tar.gz" + (".enc" if enc else "")
+                tar = ["docker", "run", "--rm", "-v", f"{PROJECT}_{v}:/v:ro", HELPER, "tar", "czf", "-", "-C", "/v", "."]
+                log(f"  {v} …")
+                with open(dest / name, "wb") as f:
+                    if enc:
+                        p = subprocess.Popen(tar, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                        q = subprocess.Popen(ssl, stdin=p.stdout, stdout=f, stderr=subprocess.PIPE, env=envp)
+                        p.stdout.close()
+                        _, e2 = q.communicate()
+                        e1 = p.stderr.read()
+                        p.wait()
+                        good = p.returncode == 0 and q.returncode == 0
+                        if not good:
+                            log((e1 + e2).decode(errors="replace")[-400:])
+                    else:
+                        r = subprocess.run(tar, stdout=f, stderr=subprocess.PIPE)
+                        good = r.returncode == 0
+                        if not good:
+                            log(r.stderr.decode(errors="replace")[-400:])
+                if not good:
+                    ok = False
+                    break
+                done.append({"name": v, "file": name, "size": (dest / name).stat().st_size})
+        finally:
+            log("Dienste wieder starten")
+            code, out = run(compose_cmd("start"), timeout=900)
+            if code:
+                log(out)
+        (dest / "manifest.json").write_text(json.dumps({
+            "id": stamp, "created": int(time.time()), "version": version(), "reason": reason, "encrypted": enc,
+            "volumes": done, "complete": ok, "host": cfg["general"]["host"]}, indent=2))
+        if not ok:
+            log("Sicherung unvollständig.")
+            return False
+        if b["target"] != "none":
+            log(f"Kopieren nach {b['target']}: {rclone_path(b, stamp)}")
+            code, out = rclone(b, "copy", f"/data/{stamp}", rclone_path(b, stamp), mounts=[f"{BACKUPS}:/data:ro"])
+            log(out.strip()[-600:] or "kopiert")
+            if code:
+                return False
+            sets, err = remote_sets(b)
+            for old in sets[int(b.get("keep_remote") or 30):]:
+                rclone(b, "purge", rclone_path(b, old), timeout=600)
+                log(f"  entfernt am Ziel: {old}")
+        for old in [x["id"] for x in backup_sets()][int(b.get("keep_local") or 7):]:
+            shutil.rmtree(BACKUPS / old, ignore_errors=True)
+            log(f"  entfernt hier: {old}")
+        c = load_config()
+        c.setdefault("backup_state", {})["last"] = {"id": stamp, "ok": True, "at": int(time.time())}
+        save_config(c)
+        log("Fertig.")
+        return True
+    return step
+
+
+def restore_job(set_id: str, volumes: list, with_config: bool, remote: bool):
+    def step(log) -> bool:
+        cfg = load_config()
+        b = cfg["backup"]
+        src = BACKUPS / set_id
+        if remote:
+            log(f"Lade {set_id} vom Ziel …")
+            src.mkdir(parents=True, exist_ok=True)
+            code, out = rclone(b, "copy", rclone_path(b, set_id), f"/data/{set_id}", mounts=[f"{BACKUPS}:/data"])
+            log(out.strip()[-600:])
+            if code:
+                return False
+        man = json.loads((src / "manifest.json").read_text())
+        envp = {**os.environ, "FORMICA_BACKUP_PW": b.get("password") or ""}
+        dec = ["openssl", "enc", "-d", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-pass", "env:FORMICA_BACKUP_PW"]
+        if man.get("encrypted") and not b.get("password"):
+            log("Die Sicherung ist verschlüsselt: bitte zuerst das Backup-Passwort eintragen.")
+            return False
+        if man.get("encrypted"):  # check the password before anything is touched
+            r = subprocess.run(dec + ["-in", str(src / "config.json.enc")], env=envp, capture_output=True)
+            if r.returncode:
+                log("Entschlüsseln fehlgeschlagen: falsches Backup-Passwort? Es wurde nichts verändert.")
+                return False
+        new_cfg = None
+        if with_config:
+            if man.get("encrypted"):
+                r = subprocess.run(dec + ["-in", str(src / "config.json.enc")], env=envp, capture_output=True)
+                if r.returncode:
+                    log("Entschlüsseln fehlgeschlagen: falsches Backup-Passwort?")
+                    return False
+                new_cfg = json.loads(r.stdout)
+            else:
+                new_cfg = json.loads((src / "config.json").read_text())
+        log("Dienste anhalten")
+        run(compose_cmd("stop"), timeout=600)
+        if new_cfg is not None:
+            # keep the backup settings of this server (target, password), take everything else
+            new_cfg["backup"] = cfg["backup"]
+            save_config(new_cfg)
+            render(load_config())
+            log("Einstellungen (mit allen Schlüsseln und Konten) wiederhergestellt")
+        run(compose_cmd("up", "--no-start"), timeout=900)  # creates missing volumes (new server)
+        wanted = [v for v in man["volumes"] if not volumes or v["name"] in volumes]
+        for v in wanted:
+            log(f"  {v['name']} …")
+            # unpack beside the old data first; only a complete archive replaces it
+            untar = ["docker", "run", "--rm", "-i", "-v", f"{PROJECT}_{v['name']}:/v", HELPER, "sh", "-c",
+                     "set -e; rm -rf /v/.formica-restore; mkdir /v/.formica-restore; "
+                     "tar xzf - -C /v/.formica-restore; "
+                     "find /v -mindepth 1 -maxdepth 1 ! -name .formica-restore -exec rm -rf {} +; "
+                     "cd /v/.formica-restore; for f in .[!.]* ..?* *; do [ -e \"$f\" ] && mv \"$f\" /v/; done; "
+                     "cd /; rmdir /v/.formica-restore"]
+            if man.get("encrypted"):
+                if not _pipe(dec + ["-in", str(src / v["file"])], untar, log, envp):
+                    return False
+            else:
+                with open(src / v["file"], "rb") as f:
+                    r = subprocess.run(untar, stdin=f, capture_output=True)
+                if r.returncode:
+                    log(r.stderr.decode(errors="replace")[-400:])
+                    return False
+        log("Dienste starten")
+        code, out = run(compose_cmd("up", "-d", "--remove-orphans"), timeout=1800)
+        log(out.strip()[-800:])
+        return code == 0
+    return step
+
+
+class BackupScheduler:
+    """Starts the nightly backup at the set time (checked every 30 seconds)."""
+
+    def __init__(self):
+        self.done_day = ""
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def _loop(self):
+        while True:
+            time.sleep(30)
+            try:
+                cfg = load_config()
+                b = cfg["backup"]
+                today = time.strftime("%Y-%m-%d")
+                if not b["enabled"] or not cfg.get("applied") or self.done_day == today:
+                    continue
+                if time.strftime("%H:%M") >= (b.get("time") or "02:30") and \
+                        time.strftime("%H:%M") < _add_minutes(b.get("time") or "02:30", 60):
+                    if JOB.start("Sicherung (Zeitplan)", [backup_job("Zeitplan")]):
+                        self.done_day = today
+            except Exception as e:  # noqa: BLE001
+                log(f"Sicherung: {e}")
+
+
+def _add_minutes(hhmm: str, minutes: int) -> str:
+    h, m = (int(x) for x in hhmm.split(":"))
+    t = min(h * 60 + m + minutes, 23 * 60 + 59)
+    return f"{t // 60:02d}:{t % 60:02d}"
 
 
 def services_status() -> list[dict]:
@@ -1872,7 +2196,8 @@ def update_from_form(cfg: dict, data: dict) -> dict:
                 v = int(v)
             else:
                 v = str(v).strip()
-            if (section, k) in (("backend", "key"), ("rag", "embedding_key"), ("sso", "client_secret")) and v == "":
+            if (section, k) in (("backend", "key"), ("rag", "embedding_key"), ("sso", "client_secret"),
+                                ("backup", "password"), ("backup", "secret")) and v == "":
                 continue  # empty field: keep the stored key
             cfg[section][k] = v
     cfg["backend"]["url"] = normalize_backend_url(cfg["backend"]["url"])
@@ -1988,6 +2313,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"solutions": solutions_status(cfg), "whisper_models": WHISPER_MODELS,
                                     "image_models": {k: v["label"] for k, v in IMAGE_MODELS.items()},
                                     "job": JOB.state()})
+        if path == "/api/backups":
+            cfg = load_config()
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            out = {"local": backup_sets(), "volumes": [{"name": v, "label": VOLUME_LABEL.get(v, v)} for v in stack_volumes()],
+                   "last": (cfg.get("backup_state") or {}).get("last"), "target": cfg["backup"]["target"]}
+            if q.get("remote") == ["1"] and cfg["backup"]["target"] != "none":
+                out["remote"], out["remote_error"] = remote_sets(cfg["backup"])
+            return self._json(200, out)
         if path == "/api/hermes/profiles":
             return self._json(200, hermes_profiles(load_config()))
         if path == "/api/events":
@@ -2003,6 +2336,10 @@ class Handler(BaseHTTPRequestHandler):
                                     "security": {"password": not needs_setup(cfg), "totp": False, "admins": len(cfg.get("admins") or []),
                                                  "sso": bool(cfg["sso"]["enabled"]),
                                                  "access": cfg["general"]["access"], "url": webui_url(cfg)},
+                                    "backup": {"last": (cfg.get("backup_state") or {}).get("last"),
+                                               "enabled": cfg["backup"]["enabled"], "time": cfg["backup"]["time"],
+                                               "target": cfg["backup"]["target"],
+                                               "encrypted": bool(cfg["backup"]["password"])},
                                     "job": JOB.state(), "applied": cfg.get("applied")})
         if path == "/api/monitor":
             return self._json(200, MON.snapshot() if MON else {})
@@ -2183,9 +2520,48 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/self-update":
             if JOB.running:
                 return self._json(409, {"error": "Es läuft gerade ein anderer Vorgang."})
+            cfg = load_config()
+            if cfg["backup"].get("before_update") and cfg.get("applied") and not data.get("skip_backup"):
+                def upd():
+                    ok2, out2 = self_update()
+                    event("Formica-Update gestartet" if ok2 else f"Formica-Update fehlgeschlagen: {out2}",
+                          "info" if ok2 else "error")
+                JOB.start("Sicherung vor dem Update", [backup_job("vor Update")], upd)
+                return self._json(200, {"ok": True, "backup_first": True})
             ok, out = self_update()
             event("Formica-Update gestartet" if ok else f"Formica-Update fehlgeschlagen: {out}", "info" if ok else "error")
             return self._json(200 if ok else 500, {"ok": ok, "error": None if ok else out})
+        if path == "/api/backup/run":
+            if not JOB.start("Sicherung", [backup_job("manuell")]):
+                return self._json(409, {"error": "Es läuft bereits ein Vorgang."})
+            return self._json(200, {"ok": True})
+        if path == "/api/backup/restore":
+            sid = str(data.get("id", ""))
+            if not re.match(r"^\d{8}-\d{6}$", sid):
+                return self._json(400, {"error": "Unbekannte Sicherung"})
+            remote = bool(data.get("remote"))
+            if not remote and not (BACKUPS / sid / "manifest.json").exists():
+                return self._json(404, {"error": "Sicherung nicht gefunden"})
+            vols = [str(v) for v in data.get("volumes") or []]
+            event(f"Wiederherstellung {sid} gestartet von {sess['user']}", "warn", "sicherheit")
+            if not JOB.start(f"Wiederherstellung {sid}", [restore_job(sid, vols, bool(data.get("config")), remote)]):
+                return self._json(409, {"error": "Es läuft bereits ein Vorgang."})
+            return self._json(200, {"ok": True})
+        if path == "/api/backup/delete":
+            sid = str(data.get("id", ""))
+            if not re.match(r"^\d{8}-\d{6}$", sid) or not (BACKUPS / sid).is_dir():
+                return self._json(404, {"error": "Sicherung nicht gefunden"})
+            shutil.rmtree(BACKUPS / sid, ignore_errors=True)
+            event(f"Sicherung {sid} gelöscht von {sess['user']}", "warn")
+            return self._json(200, {"ok": True})
+        if path == "/api/backup/test":
+            cfg = load_config()
+            if cfg["backup"]["target"] == "none":
+                return self._json(400, {"error": "Kein Ziel gewählt"})
+            code, out = rclone(cfg["backup"], "mkdir", rclone_path(cfg["backup"]), timeout=120)
+            if code == 0:
+                code, out = rclone(cfg["backup"], "lsf", rclone_path(cfg["backup"]), timeout=120)
+            return self._json(200, {"ok": code == 0, "output": out.strip()[-600:]})
         if path in ("/api/apply", "/api/update"):
             cfg = load_config()
             errs = validate(cfg)
@@ -2366,6 +2742,7 @@ def serve() -> None:
         log("Neue Formica-Version: Dienste werden mit den neuen Einstellungen gestartet")
         apply_stack()
     threading.Thread(target=check_update, daemon=True).start()
+    BackupScheduler()
     migrate_control()
     if needs_setup(cfg):
         log(f"Einrichtung offen. Einrichtungscode: {setup_token()}")
