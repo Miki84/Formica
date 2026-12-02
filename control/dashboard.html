@@ -121,6 +121,7 @@
   .mon-row { display: grid; grid-template-columns: 300px 1fr; gap: 14px; margin-top: 14px; }
   .gauge { display: grid; place-items: center; margin: 6px 0 12px; }
   .mon-bar { margin: 10px 0; font-size: 13px; }
+  body.readonly #b-apply, body.readonly .btn.primary, body.readonly .toggle, body.readonly .opts .btn { display: none !important; }
   table.req { width: 100%; border-collapse: collapse; font-size: 13px; }
   table.req th { text-align: left; font-weight: 500; color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: .03em; padding: 6px 8px; border-bottom: 1px solid var(--line); }
   table.req td { padding: 7px 8px; border-bottom: 1px solid var(--line); white-space: nowrap; }
@@ -233,10 +234,13 @@
 <div id="v-login" class="center hidden">
   <div class="card auth stack">
     <div class="brand"><svg class="logo"><use href="#ant"/></svg><h1>Formica</h1></div>
-    <input id="l-pw" type="password" placeholder="Admin-Passwort" autocomplete="current-password"
+    <input id="l-user" type="text" placeholder="Benutzername (leer = admin)" autocomplete="username"
+           onkeydown="if(event.key==='Enter')$('l-pw').focus()">
+    <input id="l-pw" type="password" placeholder="Passwort" autocomplete="current-password"
            onkeydown="if(event.key==='Enter')doLogin()">
     <div id="l-msg"></div>
     <button class="btn primary" onclick="doLogin()">Anmelden</button>
+    <a class="btn hidden" id="l-sso" href="/auth/entra">Mit Microsoft anmelden (Entra ID)</a>
   </div>
 </div>
 
@@ -251,6 +255,7 @@
       <span class="pill" id="h-status"><span class="dot"></span><span>…</span></span>
       <a class="btn" id="h-open" target="_blank" rel="noopener">Open WebUI öffnen ↗</a>
       <button class="btn primary" id="b-apply" onclick="apply(false)">Übernehmen</button>
+      <span class="muted small" id="h-me"></span>
       <button class="btn" onclick="logout()">Abmelden</button>
     </div>
   </header>
@@ -425,6 +430,11 @@
           <div><input type="text" id="general.trusted_proxies" placeholder="z. B. 10.10.1.5"><div class="hint">Nur Anfragen von dieser Adresse werden als weitergeleitet anerkannt. Mehrere mit Komma.</div></div></div>
         <div class="row acc-internal"><span class="lbl">Stammzertifikat</span>
           <div><a class="btn small" href="/api/root-cert">formica-root-ca.crt herunterladen</a><div class="hint">Erst verfügbar, wenn Caddy einmal mit dieser Betriebsart gestartet ist.</div></div></div>
+        <div class="row"><label class="lbl" for="general.admin_route">Formica-Verwaltung über Caddy</label>
+          <div><select id="general.admin_route" style="max-width:220px"><option value="none">nein (nur Port 8095)</option><option value="port">eigener Port</option><option value="subdomain">Subdomain</option></select>
+            <input type="number" id="general.admin_port" placeholder="8443" style="max-width:110px">
+            <input type="text" id="general.admin_sub" placeholder="formica" style="max-width:150px">
+            <div class="hint">Macht diese Oberfläche über Caddy erreichbar, mit HTTPS je nach Zugriffsart (z. B. https://formica.&lt;host&gt;). Nötig für die Anmeldung mit Entra ID, die eine https-Adresse verlangt. Hinter einem eigenen Reverse Proxy (C&amp;P) leiten Sie stattdessen dort auf Port 8095 weiter.</div></div></div>
       </div>
 
       <div class="card"><h2>Modell-Backend</h2>
@@ -511,7 +521,35 @@
         <span class="muted small">Danach oben auf „Übernehmen“, damit die Dienste neu starten.</span></div>
     </form>
 
-    <div class="card"><h2>Admin-Passwort ändern</h2>
+    <div class="card"><h2>Konten der Formica-Verwaltung</h2>
+      <p class="hint">Jeder Admin bekommt ein eigenes Konto. „Nur lesen“ darf alles ansehen, aber nichts ändern. Ein Konto mit E-Mail und ohne Passwort meldet sich nur über Entra ID an. Mindestens ein Admin mit Passwort bleibt immer als Notzugang.</p>
+      <div id="adm-list"></div>
+      <div class="opts" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap">
+        <input type="text" id="adm-user" placeholder="Benutzername" style="max-width:160px">
+        <input type="text" id="adm-name" placeholder="Name" style="max-width:180px">
+        <input type="email" id="adm-email" placeholder="E-Mail (für Entra ID)" style="max-width:220px">
+        <select id="adm-role" style="max-width:140px"><option value="admin">Admin</option><option value="viewer">Nur lesen</option></select>
+        <input type="password" id="adm-pw" placeholder="Passwort (optional)" style="max-width:180px" autocomplete="new-password">
+        <button class="btn" onclick="admSave()">Speichern</button></div>
+      <div id="adm-msg" style="margin-top:8px"></div>
+    </div>
+
+    <div class="card"><h2>Anmeldung mit Microsoft Entra ID</h2>
+      <p class="hint">In Entra ID unter „App-Registrierungen“ eine App anlegen (Plattform „Web“), als Umleitungs-URI <code id="sso-redirect"></code> eintragen und einen geheimen Clientschlüssel erzeugen. Admins werden über ihre E-Mail oben in den Konten erkannt, oder über eine Gruppe: dafür in der App unter „Tokenkonfiguration“ den Gruppenanspruch (Sicherheitsgruppen) hinzufügen.</p>
+      <form onsubmit="return false" class="stack">
+        <div class="row"><label class="lbl" for="sso.enabled">Einschalten</label><div><input type="checkbox" id="sso.enabled"></div></div>
+        <div class="row"><label class="lbl" for="sso.tenant">Verzeichnis-ID (Tenant)</label><div><input type="text" id="sso.tenant" placeholder="00000000-0000-0000-0000-000000000000"></div></div>
+        <div class="row"><label class="lbl" for="sso.client_id">Anwendungs-ID (Client)</label><div><input type="text" id="sso.client_id"></div></div>
+        <div class="row"><label class="lbl" for="sso.client_secret">Geheimer Clientschlüssel</label><div><input type="password" id="sso.client_secret" autocomplete="new-password"></div></div>
+        <div class="row"><label class="lbl" for="sso.base_url">Adresse der Formica-Verwaltung</label><div><input type="text" id="sso.base_url" placeholder="https://formica.cpbau.local"><div class="hint">So, wie Admins Formica im Browser öffnen (https).</div></div></div>
+        <div class="row"><label class="lbl" for="sso.admin_group">Gruppe „Admin“ (Objekt-ID)</label><div><input type="text" id="sso.admin_group" placeholder="optional"></div></div>
+        <div class="row"><label class="lbl" for="sso.viewer_group">Gruppe „Nur lesen“ (Objekt-ID)</label><div><input type="text" id="sso.viewer_group" placeholder="optional"></div></div>
+        <div class="flex"><button class="btn primary" onclick="saveSso()">Speichern</button><span class="muted small">Wirkt sofort, ohne „Übernehmen“.</span></div>
+        <div id="sso-msg"></div>
+      </form>
+    </div>
+
+    <div class="card"><h2>Eigenes Passwort ändern</h2>
       <div class="row" style="display:flex;gap:10px;flex-wrap:wrap;margin-top:10px">
         <input type="password" id="pw-old" placeholder="Altes Passwort" style="max-width:220px">
         <input type="password" id="pw-new" placeholder="Neues Passwort" style="max-width:220px">
@@ -563,7 +601,11 @@ async function boot() {
   const s = await api("/api/state");
   VERSION = s.version;
   if (s.setup) { show("setup"); return; }
-  if (!s.auth) { show("login"); $("l-pw").focus(); return; }
+  $("l-sso").classList.toggle("hidden", !s.sso);
+  if (!s.auth) { show("login"); $("l-user").focus(); return; }
+  ME = s.me || {};
+  $("h-me").textContent = (ME.name || ME.user || "") + (ME.role === "viewer" ? " · nur lesen" : "");
+  document.body.classList.toggle("readonly", ME.role === "viewer");
   show("app");
   await loadConfig();
   refreshAll();
@@ -578,7 +620,7 @@ async function doSetup() {
   refreshAll();
 }
 async function doLogin() {
-  const r = await api("/api/login", { password: $("l-pw").value });
+  const r = await api("/api/login", { user: $("l-user").value, password: $("l-pw").value });
   if (!r.ok) return msg("l-msg", "bad", r.error);
   $("l-pw").value = ""; msg("l-msg"); boot();
 }
@@ -592,13 +634,14 @@ function switchTab(t) {
   for (const id of ["overview", "solutions", "monitor", "settings", "logs", "files"]) $("t-" + id).classList.toggle("hidden", id !== t);
   if (t === "overview") loadCockpit();
   if (t === "solutions") loadSolutions();
+  if (t === "settings") loadAdmins();
   if (t === "monitor") monTick();
   if (t === "files") loadFiles();
   if (t === "logs" && $("log-svc").value) loadLogs();
 }
 
 // ---------- Config ----------
-function fields() { return [...$("form").querySelectorAll("input[id], select[id]")].filter(el => el.id.includes(".")); }
+function fields() { return [...$("t-settings").querySelectorAll("input[id], select[id]")].filter(el => el.id.includes(".")); }
 async function loadConfig() {
   const r = await api("/api/config");
   CFG = r.config;
@@ -613,6 +656,9 @@ async function loadConfig() {
   for (const r2 of document.querySelectorAll("input[name=access]")) r2.checked = r2.value === CFG.general.access;
   accessVisibility();
   embedVisibility();
+  $("sso.client_secret").value = "";
+  $("sso.client_secret").placeholder = CFG.sso.client_secret_set ? "gespeichert – leer lassen, um ihn zu behalten" : "";
+  $("sso-redirect").textContent = (CFG.sso.base_url || "https://…").replace(/\/$/, "") + "/auth/callback";
   $("rag.embedding_key").value = "";
   $("rag.embedding_key").placeholder = CFG.rag.embedding_key_set ? "gespeichert – leer lassen, um ihn zu behalten" : "";
   renderHeader(r);
@@ -701,7 +747,7 @@ function accessVisibility() {
   document.querySelectorAll(".acc-internal").forEach(e => e.classList.toggle("hidden", a !== "internal"));
 }
 function formData() {
-  const d = { general: {}, backend: {}, rag: {}, chat: {}, users: {} };
+  const d = { general: {}, backend: {}, rag: {}, chat: {}, users: {}, sso: {} };
   for (const el of fields()) {
     const [sec, key] = el.id.split(".");
     d[sec][key] = el.type === "checkbox" ? el.checked : (el.type === "number" ? Number(el.value) : el.value);
@@ -724,6 +770,32 @@ async function testBackend() {
   $("t-res").innerHTML = r.ok
     ? `<div class="msg ok">Verbunden mit ${esc(r.url)}. Modelle: ${r.models.map(m => `<span class="tag">${esc(m)}</span>`).join("") || "keine"}</div>`
     : `<div class="msg bad">${esc(r.error)}</div>`;
+}
+async function loadAdmins() {
+  const r = await api("/api/admins");
+  if (!r.admins) return;
+  $("adm-list").innerHTML = `<table class="req"><tr><th>Benutzer</th><th>Name</th><th>E-Mail</th><th>Rolle</th><th>Anmeldung</th><th>zuletzt</th><th></th></tr>${r.admins.map((a) => `<tr><td><code>${esc(a.user)}</code>${a.user === r.me ? " (Sie)" : ""}</td><td>${esc(a.name)}</td><td>${esc(a.email)}</td><td>${esc(r.roles[a.role] || a.role)}</td><td>${[a.password ? "Passwort" : "", a.sso || a.email ? "Entra ID" : ""].filter(Boolean).join(", ")}</td><td>${a.last ? new Date(a.last * 1000).toLocaleString("de-DE") : "–"}</td><td><button class="btn small" onclick='admEdit(${JSON.stringify(a)})'>Bearbeiten</button>${a.user !== r.me ? `<button class="btn small" onclick="admDel('${esc(a.user)}')">Löschen</button>` : ""}</td></tr>`).join("")}</table>`;
+}
+function admEdit(a) { $("adm-user").value = a.user; $("adm-name").value = a.name; $("adm-email").value = a.email; $("adm-role").value = a.role; $("adm-pw").value = ""; $("adm-user").focus(); }
+async function admSave() {
+  const r = await api("/api/admins", { action: "save", user: $("adm-user").value, name: $("adm-name").value, email: $("adm-email").value, role: $("adm-role").value, password: $("adm-pw").value });
+  msg("adm-msg", r.ok ? "ok" : "bad", r.ok ? "Gespeichert." : r.error);
+  if (r.ok) { for (const k of ["user", "name", "email", "pw"]) $("adm-" + k).value = ""; loadAdmins(); }
+}
+async function admDel(user) {
+  if (!confirm(`Konto ${user} löschen?`)) return;
+  const r = await api("/api/admins", { action: "delete", user });
+  if (!r.ok) return alert(r.error);
+  loadAdmins();
+}
+async function saveSso() {
+  const d = { sso: {} };
+  for (const el of fields().filter((e) => e.id.startsWith("sso."))) d.sso[el.id.slice(4)] = el.type === "checkbox" ? el.checked : el.value;
+  const r = await api("/api/config", d);
+  if (r._status !== 200) return msg("sso-msg", "bad", r.error);
+  const errs = (r.errors || []).filter((e) => e.startsWith("Entra"));
+  msg("sso-msg", errs.length ? "warn" : "ok", errs.length ? "Gespeichert, aber:" : "Gespeichert.", errs);
+  await loadConfig();
 }
 async function changePw() {
   const r = await api("/api/password", { old: $("pw-old").value, new: $("pw-new").value });
@@ -783,6 +855,7 @@ async function loadCockpit() {
 function gotoSolution(id) { switchTab("solutions"); setTimeout(() => { const el = document.querySelector(`[data-sol="${id}"]`); if (el) el.scrollIntoView({ behavior: "smooth", block: "center" }); }, 300); }
 
 // ---------- Lösungen ----------
+let ME = {};
 let SOLS = null, WMODELS = [], IMODELS = {};
 async function loadSolutions() {
   const r = await api("/api/solutions");

@@ -22,6 +22,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import html
 import json
 import os
 import re
@@ -194,6 +195,18 @@ DEFAULTS = {
         "https_port": 443,
         "acme_email": "",
         "trusted_proxies": "",   # access=proxy: IPs of the company proxy
+        "admin_route": "none",   # Formica's own interface through Caddy (HTTPS): none | port | subdomain
+        "admin_port": 8443,
+        "admin_sub": "formica",
+    },
+    "sso": {                     # sign-in of the Formica admins with Microsoft Entra ID (OpenID Connect)
+        "enabled": False,
+        "tenant": "",            # directory (tenant) ID
+        "client_id": "",
+        "client_secret": "",
+        "base_url": "",          # the address admins open Formica under, https://… (redirect: …/auth/callback)
+        "admin_group": "",       # object ID of an Entra group whose members are admins (optional)
+        "viewer_group": "",      # object ID of a group whose members may only look (optional)
     },
     "backend": {
         "url": "",               # e.g. http://192.168.2.243:8080/v1 (MyrmidLM master)
@@ -279,6 +292,12 @@ def load_config() -> dict:
             if not sec.get(k):
                 sec[k] = secrets.token_hex(24)  # hex: safe inside URLs
                 changed = True
+        if cfg.get("admin") and not cfg.get("admins"):  # up to 0.4.5: one password, no user name
+            cfg["admins"] = [{"user": "admin", "name": "Admin", "email": "", "role": "admin", "pw": cfg["admin"]}]
+            changed = True
+        if "admin" in cfg:
+            cfg.pop("admin")
+            changed = True
         if changed or not CONFIG.exists():
             save_config(cfg)
         return cfg
@@ -295,7 +314,7 @@ def save_config(cfg: dict) -> None:
 
 def public_config(cfg: dict) -> dict:
     """What the browser may see: no secrets, the backend key masked."""
-    out = {k: v for k, v in cfg.items() if k not in ("secrets", "admin")}
+    out = {k: v for k, v in cfg.items() if k not in ("secrets", "admin", "admins")}
     out["backend"] = dict(cfg["backend"])
     key = out["backend"].get("key", "")
     out["backend"]["key"] = ""
@@ -303,6 +322,9 @@ def public_config(cfg: dict) -> dict:
     out["rag"] = dict(cfg["rag"])
     out["rag"]["embedding_key_set"] = bool(out["rag"].get("embedding_key"))
     out["rag"]["embedding_key"] = ""
+    out["sso"] = dict(cfg["sso"])
+    out["sso"]["client_secret_set"] = bool(out["sso"].get("client_secret"))
+    out["sso"]["client_secret"] = ""
     return out
 
 
@@ -396,6 +418,10 @@ def web_routes(cfg: dict) -> list[dict]:
         if cat.get("web") and sc["enabled"] and sc["routing"].get("type") in ("port", "subdomain"):
             svc, port = cat["web"]
             routes.append({"id": cat["id"], "label": cat["label"], "upstream": f"{svc}:{port}", **sc["routing"]})
+    g = cfg["general"]
+    if g.get("admin_route") in ("port", "subdomain"):  # Formica itself (host network, port 8095)
+        routes.append({"id": "formica-admin", "label": "Formica-Verwaltung", "upstream": f"host.docker.internal:{PORT}",
+                       "type": g["admin_route"], "port": int(g.get("admin_port") or 8443), "sub": g.get("admin_sub") or "formica"})
     for c in custom_solutions(cfg):
         r = c.get("routing") or {}
         if c.get("enabled", True) and c.get("port") and r.get("type") in ("port", "subdomain"):
@@ -474,6 +500,14 @@ def validate(cfg: dict) -> list[str]:
             errs.append(f"Ungültiger Port: {g[k]}")
     if not cfg["backend"]["url"]:
         errs.append("Bitte die Adresse des Modell-Backends (MyrmidLM-Master) angeben.")
+    so = cfg["sso"]
+    if so["enabled"]:
+        for k, label in (("tenant", "Verzeichnis-ID (Tenant)"), ("client_id", "Anwendungs-ID (Client)"),
+                         ("client_secret", "Geheimer Clientschlüssel"), ("base_url", "Adresse der Formica-Verwaltung")):
+            if not so.get(k):
+                errs.append(f"Entra-ID-Anmeldung: {label} fehlt.")
+        if so.get("base_url") and not re.match(r"^https://|^http://localhost", so["base_url"]):
+            errs.append("Entra-ID-Anmeldung: Entra ID verlangt eine https-Adresse für die Formica-Verwaltung.")
     hc = solution_conf(cfg, "hermes")
     if hc["enabled"]:
         if hc["settings"].get("mode") == "connect" and not hc["settings"].get("url"):
@@ -849,6 +883,7 @@ def render_compose(cfg: dict) -> dict:
             "restart": "unless-stopped",
             "ports": caddy_ports,
             "volumes": ["./caddy/Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data", "caddy_config:/config"],
+            "extra_hosts": ["host.docker.internal:host-gateway"],  # Formica-Verwaltung through Caddy
             "depends_on": ["open-webui"],
             "networks": ["formica"],
         },
@@ -1685,12 +1720,114 @@ def hash_password(pw: str, salt: bytes | None = None) -> dict:
     return {"salt": base64.b64encode(salt).decode(), "hash": base64.b64encode(dk).decode()}
 
 
-def check_password(cfg: dict, pw: str) -> bool:
-    a = cfg.get("admin")
-    if not a:
+ROLES = {"admin": "Admin", "viewer": "Nur lesen"}
+
+
+def pw_ok(stored: dict | None, pw: str) -> bool:
+    if not stored or not pw:
         return False
-    test = hash_password(pw, base64.b64decode(a["salt"]))
-    return hmac.compare_digest(test["hash"], a["hash"])
+    test = hash_password(pw, base64.b64decode(stored["salt"]))
+    return hmac.compare_digest(test["hash"], stored["hash"])
+
+
+def needs_setup(cfg: dict) -> bool:
+    """No admin who can sign in with a password: first start, or after 'formica reset-password'."""
+    return not any(a.get("pw") and a.get("role") == "admin" for a in cfg.get("admins") or [])
+
+
+def find_admin(cfg: dict, user: str) -> dict | None:
+    user = (user or "").strip().lower()
+    return next((a for a in cfg.get("admins") or [] if a["user"].lower() == user
+                 or (a.get("email") and a["email"].lower() == user)), None)
+
+
+def check_login(cfg: dict, user: str, pw: str) -> dict | None:
+    """The admin entry for a user name (or e-mail) and password. Without a name: the
+    account 'admin' (as before 0.4.6, when there was only one password)."""
+    a = find_admin(cfg, user or "admin")
+    return a if a and pw_ok(a.get("pw"), pw) else None
+
+
+def public_admins(cfg: dict) -> list:
+    return [{"user": a["user"], "name": a.get("name") or "", "email": a.get("email") or "", "role": a["role"],
+             "password": bool(a.get("pw")), "sso": bool(a.get("sso")), "last": a.get("last")}
+            for a in cfg.get("admins") or []]
+
+
+def check_password(cfg: dict, pw: str) -> bool:  # kept for older callers
+    return bool(check_login(cfg, "admin", pw))
+
+
+# --- Microsoft Entra ID (OpenID Connect, authorization code + PKCE) ---
+OIDC_PENDING: dict[str, dict] = {}
+
+
+def b64url_json(part: str) -> dict:
+    return json.loads(base64.urlsafe_b64decode(part + "=" * (-len(part) % 4)))
+
+
+def entra_start(cfg: dict) -> str:
+    so = cfg["sso"]
+    state, nonce, verifier = secrets.token_urlsafe(24), secrets.token_urlsafe(24), secrets.token_urlsafe(48)
+    for k in [k for k, v in OIDC_PENDING.items() if v["exp"] < time.time()]:
+        OIDC_PENDING.pop(k, None)
+    OIDC_PENDING[state] = {"nonce": nonce, "verifier": verifier, "exp": time.time() + 600}
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    q = urllib.parse.urlencode({
+        "client_id": so["client_id"], "response_type": "code", "response_mode": "query",
+        "redirect_uri": so["base_url"].rstrip("/") + "/auth/callback", "scope": "openid profile email",
+        "state": state, "nonce": nonce, "code_challenge": challenge, "code_challenge_method": "S256",
+        "prompt": "select_account"})
+    return f"https://login.microsoftonline.com/{urllib.parse.quote(so['tenant'])}/oauth2/v2.0/authorize?{q}"
+
+
+def entra_finish(cfg: dict, code: str, state: str) -> dict:
+    """Exchanges the code for the ID token (directly, over TLS, with the client secret: so the
+    token's origin is the token endpoint itself, OIDC Core 3.1.3.7) and maps it to an admin."""
+    so = cfg["sso"]
+    pend = OIDC_PENDING.pop(state or "", None)
+    if not pend or pend["exp"] < time.time():
+        raise PermissionError("Anmeldung abgelaufen oder ungültig. Bitte noch einmal versuchen.")
+    data = urllib.parse.urlencode({
+        "client_id": so["client_id"], "client_secret": so["client_secret"], "grant_type": "authorization_code",
+        "code": code, "redirect_uri": so["base_url"].rstrip("/") + "/auth/callback",
+        "code_verifier": pend["verifier"], "scope": "openid profile email"}).encode()
+    req = urllib.request.Request(f"https://login.microsoftonline.com/{urllib.parse.quote(so['tenant'])}/oauth2/v2.0/token",
+                                 data=data, headers={"Content-Type": "application/x-www-form-urlencoded"})
+    try:
+        with urllib.request.urlopen(req, timeout=20) as r:
+            tok = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        try:
+            msg = json.loads(e.read()).get("error_description", "")
+        except Exception:  # noqa: BLE001
+            msg = ""
+        raise PermissionError(f"Entra ID lehnt ab: {msg.splitlines()[0] if msg else e.code}")
+    claims = b64url_json(tok["id_token"].split(".")[1])
+    if claims.get("aud") != so["client_id"]:
+        raise PermissionError("Token für eine andere Anwendung")
+    if claims.get("nonce") != pend["nonce"]:
+        raise PermissionError("Token passt nicht zur Anmeldung (nonce)")
+    if int(claims.get("exp") or 0) < time.time() - 60:
+        raise PermissionError("Token abgelaufen")
+    if re.match(r"^[0-9a-f-]{36}$", so["tenant"].lower()) and claims.get("tid", "").lower() != so["tenant"].lower():
+        raise PermissionError("Konto aus einem anderen Verzeichnis (Tenant)")
+    email = (claims.get("email") or claims.get("preferred_username") or claims.get("upn") or "").strip().lower()
+    groups = set(claims.get("groups") or [])
+    entry = find_admin(cfg, email) if email else None
+    role = entry["role"] if entry else ("admin" if so.get("admin_group") and so["admin_group"] in groups else
+                                        "viewer" if so.get("viewer_group") and so["viewer_group"] in groups else None)
+    if not role:
+        raise PermissionError(f"{email or 'Dieses Konto'} ist in Formica nicht als Admin eingetragen.")
+    if not entry:  # a member of an admin group: listed, so the others see who has access
+        entry = {"user": email, "name": claims.get("name") or email, "email": email, "role": role, "pw": None, "sso": True}
+        cfg.setdefault("admins", []).append(entry)
+    entry["sso"] = True
+    entry["last"] = int(time.time())
+    if not entry.get("name"):
+        entry["name"] = claims.get("name") or email
+    save_config(cfg)
+    return entry
 
 
 ACTION_DE = {"start": "gestartet", "stop": "gestoppt", "restart": "neu gestartet"}
@@ -1704,7 +1841,7 @@ def setup_token() -> str:
     return TOKEN_FILE.read_text().strip()
 
 
-SESSIONS: dict[str, float] = {}
+SESSIONS: dict[str, dict] = {}  # token -> {exp, user, role}
 SESSION_TTL = 12 * 3600
 FAILED: dict[str, list[float]] = {}
 
@@ -1735,7 +1872,7 @@ def update_from_form(cfg: dict, data: dict) -> dict:
                 v = int(v)
             else:
                 v = str(v).strip()
-            if (section, k) in (("backend", "key"), ("rag", "embedding_key")) and v == "":
+            if (section, k) in (("backend", "key"), ("rag", "embedding_key"), ("sso", "client_secret")) and v == "":
                 continue  # empty field: keep the stored key
             cfg[section][k] = v
     cfg["backend"]["url"] = normalize_backend_url(cfg["backend"]["url"])
@@ -1773,18 +1910,29 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError("JSON erwartet")
         return json.loads(self.rfile.read(n) or b"{}")
 
-    def _session(self) -> str | None:
+    def _session(self) -> dict | None:
         c = SimpleCookie(self.headers.get("Cookie") or "")
         tok = c["formica_session"].value if "formica_session" in c else None
-        if tok and SESSIONS.get(tok, 0) > time.time():
-            SESSIONS[tok] = time.time() + SESSION_TTL
-            return tok
+        sess = SESSIONS.get(tok) if tok else None
+        if sess and sess["exp"] > time.time():
+            sess["exp"] = time.time() + SESSION_TTL
+            return {**sess, "tok": tok}
         return None
 
-    def _new_session(self) -> dict:
+    def _new_session(self, admin: dict) -> dict:
         tok = secrets.token_urlsafe(32)
-        SESSIONS[tok] = time.time() + SESSION_TTL
-        return {"Set-Cookie": f"formica_session={tok}; HttpOnly; SameSite=Strict; Path=/; Max-Age={SESSION_TTL}"}
+        SESSIONS[tok] = {"exp": time.time() + SESSION_TTL, "user": admin["user"], "role": admin["role"],
+                         "name": admin.get("name") or admin["user"]}
+        secure = "; Secure" if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https" else ""
+        return {"Set-Cookie": f"formica_session={tok}; HttpOnly; SameSite=Lax; Path=/; Max-Age={SESSION_TTL}{secure}"}
+
+    def _html(self, code: int, title: str, text: str, extra: dict | None = None, go: str = "") -> None:
+        script = f'<script>location.replace({json.dumps(go)})</script>' if go else ""
+        body = (f'<!doctype html><meta charset="utf-8"><title>{html.escape(title)}</title>'
+                f'<body style="font-family:system-ui;background:#0f1720;color:#e6edf3;display:grid;place-items:center;'
+                f'height:100vh;margin:0"><div style="max-width:460px;text-align:center"><h2>{html.escape(title)}</h2>'
+                f'<p>{html.escape(text)}</p><p><a style="color:#7cc4ff" href="/">Zur Anmeldung</a></p></div>{script}')
+        self._send(code, body.encode(), "text/html; charset=utf-8", extra)
 
     # --- routes ---
     def do_GET(self):
@@ -1794,10 +1942,38 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, body, "text/html; charset=utf-8")
         if path == "/api/state":
             cfg = load_config()
-            return self._json(200, {"setup": not cfg.get("admin"), "auth": bool(self._session()),
-                                    "version": version()})
+            sess = self._session()
+            return self._json(200, {"setup": needs_setup(cfg), "auth": bool(sess), "version": version(),
+                                    "sso": bool(cfg["sso"]["enabled"] and cfg["sso"]["client_id"]),
+                                    "me": {k: sess[k] for k in ("user", "name", "role")} if sess else None})
+        if path == "/auth/entra":
+            cfg = load_config()
+            if not (cfg["sso"]["enabled"] and cfg["sso"]["client_id"]):
+                return self._html(404, "Nicht eingerichtet", "Die Anmeldung mit Entra ID ist nicht eingeschaltet.")
+            self.send_response(302)
+            self.send_header("Location", entra_start(cfg))
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path == "/auth/callback":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            if q.get("error"):
+                return self._html(403, "Anmeldung abgebrochen", (q.get("error_description") or q["error"])[0][:300])
+            try:
+                admin = entra_finish(load_config(), (q.get("code") or [""])[0], (q.get("state") or [""])[0])
+            except (PermissionError, KeyError, ValueError, OSError) as e:
+                event(f"Entra-Anmeldung abgelehnt: {e}", "warn", "sicherheit")
+                return self._html(403, "Anmeldung nicht möglich", str(e))
+            event(f"Anmeldung {admin['user']} über Entra ID ({ROLES[admin['role']]})", source="sicherheit")
+            # a page, not a redirect: the cookie is then sent on a same-site navigation
+            return self._html(200, "Angemeldet", f"Willkommen, {admin.get('name') or admin['user']}.",
+                              self._new_session(admin), go="/")
         if not self._session():
             return self._json(401, {"error": "Bitte anmelden."})
+        if path == "/api/admins":
+            cfg = load_config()
+            return self._json(200, {"admins": public_admins(cfg), "roles": ROLES,
+                                    "me": self._session()["user"]})
         if path == "/api/config":
             cfg = load_config()
             return self._json(200, {"config": public_config(cfg), "webui_url": webui_url(cfg),
@@ -1824,7 +2000,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"solutions": solutions_status(cfg), "events": read_events(8),
                                     "host": snap.get("host", {}), "gpu_hist": snap.get("gpu_hist", []),
                                     "gpu": snap.get("gpu"), "update": check_update(),
-                                    "security": {"password": bool(cfg.get("admin")), "totp": bool((cfg.get("admin") or {}).get("totp")),
+                                    "security": {"password": not needs_setup(cfg), "totp": False, "admins": len(cfg.get("admins") or []),
+                                                 "sso": bool(cfg["sso"]["enabled"]),
                                                  "access": cfg["general"]["access"], "url": webui_url(cfg)},
                                     "job": JOB.state(), "applied": cfg.get("applied")})
         if path == "/api/monitor":
@@ -1873,7 +2050,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/setup":
             cfg = load_config()
-            if cfg.get("admin"):
+            if not needs_setup(cfg):
                 return self._json(409, {"error": "Formica ist bereits eingerichtet."})
             if too_many_attempts(ip):
                 return self._json(429, {"error": "Zu viele Versuche. Bitte 5 Minuten warten."})
@@ -1883,41 +2060,98 @@ class Handler(BaseHTTPRequestHandler):
             pw = str(data.get("password", ""))
             if len(pw) < 10:
                 return self._json(400, {"error": "Das Passwort braucht mindestens 10 Zeichen."})
-            cfg["admin"] = hash_password(pw)
+            entry = find_admin(cfg, "admin")
+            if not entry:
+                entry = {"user": "admin", "name": "Admin", "email": "", "role": "admin"}
+                cfg.setdefault("admins", []).insert(0, entry)
+            entry.update(role="admin", pw=hash_password(pw))
             save_config(cfg)
             TOKEN_FILE.unlink(missing_ok=True)
-            event("Einrichtung abgeschlossen: Admin-Passwort gesetzt")
-            return self._json(200, {"ok": True}, self._new_session())
+            event("Einrichtung abgeschlossen: Passwort für „admin“ gesetzt")
+            return self._json(200, {"ok": True}, self._new_session(entry))
 
         if path == "/api/login":
             if too_many_attempts(ip):
                 return self._json(429, {"error": "Zu viele Versuche. Bitte 5 Minuten warten."})
-            if check_password(load_config(), str(data.get("password", ""))):
+            cfg = load_config()
+            user = str(data.get("user", "")).strip()
+            admin = check_login(cfg, user, str(data.get("password", "")))
+            if admin:
                 FAILED.pop(ip, None)
-                event(f"Anmeldung von {ip}", source="sicherheit")
-                return self._json(200, {"ok": True}, self._new_session())
+                admin["last"] = int(time.time())
+                save_config(cfg)
+                event(f"Anmeldung {admin['user']} von {ip}", source="sicherheit")
+                return self._json(200, {"ok": True}, self._new_session(admin))
             FAILED.setdefault(ip, []).append(time.time())
-            event(f"Fehlgeschlagene Anmeldung von {ip}", "warn", "sicherheit")
-            return self._json(403, {"error": "Passwort falsch."})
+            event(f"Fehlgeschlagene Anmeldung {user or 'admin'} von {ip}", "warn", "sicherheit")
+            return self._json(403, {"error": "Benutzername oder Passwort falsch."})
 
-        tok = self._session()
-        if not tok:
+        sess = self._session()
+        if not sess:
             return self._json(401, {"error": "Bitte anmelden."})
+        tok = sess["tok"]
 
         if path == "/api/logout":
             SESSIONS.pop(tok, None)
             return self._json(200, {"ok": True}, {"Set-Cookie": "formica_session=; Path=/; Max-Age=0"})
         if path == "/api/password":
             cfg = load_config()
-            if not check_password(cfg, str(data.get("old", ""))):
+            me = find_admin(cfg, sess["user"])
+            if not me or (me.get("pw") and not pw_ok(me["pw"], str(data.get("old", "")))):
                 return self._json(403, {"error": "Altes Passwort falsch."})
             if len(str(data.get("new", ""))) < 10:
                 return self._json(400, {"error": "Das Passwort braucht mindestens 10 Zeichen."})
-            cfg["admin"] = hash_password(str(data["new"]))
+            me["pw"] = hash_password(str(data["new"]))
             save_config(cfg)
-            SESSIONS.clear()
-            event("Admin-Passwort geändert", source="sicherheit")
-            return self._json(200, {"ok": True}, self._new_session())
+            for k in [k for k, v in SESSIONS.items() if v["user"] == me["user"]]:
+                SESSIONS.pop(k, None)
+            event(f"Passwort von {me['user']} geändert", source="sicherheit")
+            return self._json(200, {"ok": True}, self._new_session(me))
+        if sess["role"] != "admin":
+            return self._json(403, {"error": "Ihr Konto darf nur ansehen, nichts ändern."})
+        if path == "/api/admins":
+            cfg = load_config()
+            act = data.get("action")
+            user = str(data.get("user", "")).strip().lower()
+            if act == "save":
+                if not re.match(r"^[a-z0-9._@-]{2,80}$", user):
+                    return self._json(400, {"error": "Benutzername: Kleinbuchstaben, Ziffern, Punkt, @, Bindestrich"})
+                role = data.get("role") if data.get("role") in ROLES else "admin"
+                entry = find_admin(cfg, user)
+                if not entry:
+                    entry = {"user": user, "pw": None}
+                    cfg.setdefault("admins", []).append(entry)  # not saved unless valid (cfg is reloaded per request)
+                entry.update(name=str(data.get("name", "")).strip(), email=str(data.get("email", "")).strip().lower(),
+                             role=role)
+                if data.get("password"):
+                    if len(str(data["password"])) < 10:
+                        return self._json(400, {"error": "Das Passwort braucht mindestens 10 Zeichen."})
+                    entry["pw"] = hash_password(str(data["password"]))
+                if not entry.get("pw") and not (entry.get("email") and cfg["sso"]["enabled"]):
+                    return self._json(400, {"error": "Bitte ein Passwort vergeben oder eine E-Mail für die Entra-Anmeldung "
+                                                     "eintragen (und die Entra-Anmeldung einschalten)."})
+                if needs_setup(cfg):
+                    return self._json(400, {"error": "Mindestens ein Admin mit Passwort muss bleiben (Notzugang)."})
+                for k in [k for k, v in SESSIONS.items() if v["user"] == entry["user"]]:
+                    SESSIONS[k]["role"] = entry["role"]
+                save_config(cfg)
+                event(f"Konto {user} gespeichert ({ROLES[role]}) von {sess['user']}", source="sicherheit")
+                return self._json(200, {"ok": True, "admins": public_admins(cfg)})
+            if act == "delete":
+                entry = find_admin(cfg, user)
+                if not entry:
+                    return self._json(404, {"error": "Unbekanntes Konto"})
+                if entry["user"] == sess["user"]:
+                    return self._json(400, {"error": "Das eigene Konto kann man nicht löschen."})
+                cfg["admins"].remove(entry)
+                if needs_setup(cfg):
+                    return self._json(400, {"error": "Mindestens ein Admin mit Passwort muss bleiben (Notzugang)."})
+                for k in [k for k, v in SESSIONS.items() if v["user"] == entry["user"]]:
+                    SESSIONS.pop(k, None)
+                save_config(cfg)
+                event(f"Konto {user} gelöscht von {sess['user']}", "warn", "sicherheit")
+                return self._json(200, {"ok": True, "admins": public_admins(cfg)})
+            return self._json(400, {"error": "Unbekannte Aktion"})
         if path == "/api/config":
             cfg = load_config()
             try:
@@ -2126,14 +2360,14 @@ def serve() -> None:
     cfg = load_config()
     compose = STACK / "compose.yaml"
     before = compose.read_text() if compose.exists() else None
-    if before is not None or cfg.get("admin"):
+    if before is not None or not needs_setup(cfg):
         render(cfg)  # a new Formica version may write the files differently
     if before is not None and cfg.get("applied") and compose.read_text() != before:
         log("Neue Formica-Version: Dienste werden mit den neuen Einstellungen gestartet")
         apply_stack()
     threading.Thread(target=check_update, daemon=True).start()
     migrate_control()
-    if not cfg.get("admin"):
+    if needs_setup(cfg):
         log(f"Einrichtung offen. Einrichtungscode: {setup_token()}")
     srv = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     srv.daemon_threads = True
@@ -2152,16 +2386,22 @@ def main(argv: list[str]) -> int:
         render(load_config())
         print(f"Geschrieben: {STACK}/compose.yaml und caddy/Caddyfile")
     elif cmd == "token":
-        if load_config().get("admin"):
+        if not needs_setup(load_config()):
             print("Formica ist bereits eingerichtet. Passwort vergessen: formica.py reset-password")
         else:
             print(setup_token())
     elif cmd == "reset-password":
         cfg = load_config()
-        cfg.pop("admin", None)
+        a = find_admin(cfg, "admin")
+        if a:
+            a["pw"] = None
+        for x in cfg.get("admins") or []:  # no admin with a password left: the setup code opens again
+            if x.get("role") == "admin":
+                x["pw"] = None
         save_config(cfg)
+        SESSIONS.clear()
         TOKEN_FILE.unlink(missing_ok=True)
-        print("Admin-Passwort entfernt. Neuer Einrichtungscode:", setup_token())
+        print("Passwörter der Admins entfernt (Entra-Anmeldung bleibt). Neuer Einrichtungscode:", setup_token())
     elif cmd == "version":
         print(version())
     else:

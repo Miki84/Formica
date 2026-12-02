@@ -1,5 +1,12 @@
 # Änderungen
 
+## 0.4.6
+- **Mehrere Konten** für die Formica-Verwaltung (Einstellungen → Konten), Rollen „Admin“ und „Nur lesen“. Das bisherige Passwort wird zum Konto `admin`; Anmelden ohne Benutzernamen geht weiter.
+- **Anmeldung mit Microsoft Entra ID** (OpenID Connect mit PKCE): Admins werden über ihre E-Mail oder über eine Entra-Gruppe erkannt (Admin- und Nur-lesen-Gruppe). Ein Admin mit Passwort bleibt als Notzugang.
+- Formica-Verwaltung optional über Caddy mit HTTPS (eigener Port oder Subdomain), damit Entra ID eine https-Adresse bekommt
+- Anmeldungen, Konto-Änderungen und abgelehnte Entra-Anmeldungen stehen in den Ereignissen
+- `formica reset-password` entfernt die Passwörter der Admins und öffnet die Einrichtung neu; Entra-Konten bleiben
+
 ## 0.4.5
 - Neue Lösung **Hindsight (Gedächtnis)**: Formica stellt Hindsight (Vectorize) mit eigener PostgreSQL/pgvector bereit oder verbindet einen vorhandenen Hindsight. Sprachmodell von MyrmidLM, Embeddings von Formica, API mit Schlüssel, Oberfläche mit Zugangsschlüssel (Port 9999 oder Subdomain).
 - Hermes nutzt Hindsight automatisch als Gedächtnis: Formica installiert das Hindsight-Plugin, und jedes Hermes-Profil (also jeder Benutzer) bekommt seine eigene Bank `hermes-<profil>`. Ausschalten nimmt die Einstellung wieder zurück.
