@@ -253,6 +253,13 @@ DEFAULTS = {
     "users": {
         "signup": True,           # users may register, the admin unlocks them
         "default_role": "pending",
+        "sso": False,             # sign-in with Microsoft Entra ID in Open WebUI
+        "sso_own_app": False,     # an own app registration (else the one of the Formica admins)
+        "sso_tenant": "", "sso_client_id": "", "sso_client_secret": "",
+        "sso_only": False,        # hide the password form (local accounts only through the admin panel)
+        "sso_groups": False,      # take over the Entra groups (needs the groups claim)
+        "sso_roles": False,       # access only with an app role "user" or "admin" (admin = Open WebUI admin)
+        "sso_domains": "",        # allowed e-mail domains, comma-separated; empty = all of the tenant
     },
 }
 
@@ -338,6 +345,9 @@ def public_config(cfg: dict) -> dict:
     for k in ("password", "secret"):
         out["backup"][k + "_set"] = bool(out["backup"].get(k))
         out["backup"][k] = ""
+    out["users"] = dict(cfg["users"])
+    out["users"]["sso_client_secret_set"] = bool(out["users"].get("sso_client_secret"))
+    out["users"]["sso_client_secret"] = ""
     out["sso"] = dict(cfg["sso"])
     out["sso"]["client_secret_set"] = bool(out["sso"].get("client_secret"))
     out["sso"]["client_secret"] = ""
@@ -516,6 +526,14 @@ def validate(cfg: dict) -> list[str]:
             errs.append(f"Ungültiger Port: {g[k]}")
     if not cfg["backend"]["url"]:
         errs.append("Bitte die Adresse des Modell-Backends (MyrmidLM-Master) angeben.")
+    ms = user_sso(cfg)
+    if ms:
+        if not all((ms["tenant"], ms["client_id"], ms["secret"])):
+            errs.append("Anmeldung der Benutzer mit Entra ID: Tenant, Client-ID und Geheimnis fehlen "
+                        "(eigene App oder die der Formica-Verwaltung unter „Konten“).")
+        if not ms["redirect"].startswith("https://"):
+            errs.append("Anmeldung der Benutzer mit Entra ID: Entra ID verlangt HTTPS. Zugriffsart „Interne CA“, "
+                        "„Let's Encrypt“ oder „hinter Reverse Proxy“ wählen.")
     bk = cfg["backup"]
     if not re.match(r"^([01]\d|2[0-3]):[0-5]\d$", bk.get("time") or ""):
         errs.append("Sicherung: Uhrzeit im Format 02:30.")
@@ -781,6 +799,17 @@ def hermes_profiles(cfg: dict) -> dict:
         return {"error": out[-300:], "profiles": []}
 
 
+def user_sso(cfg: dict) -> dict:
+    """Open WebUI's Microsoft sign-in (tenant, client, secret, redirect), or {} when off."""
+    u = cfg["users"]
+    if not u.get("sso"):
+        return {}
+    src = (u["sso_tenant"], u["sso_client_id"], u["sso_client_secret"]) if u.get("sso_own_app") else \
+        (cfg["sso"]["tenant"], cfg["sso"]["client_id"], cfg["sso"]["client_secret"])
+    return {"tenant": src[0], "client_id": src[1], "secret": src[2],
+            "redirect": webui_url(cfg).rstrip("/") + "/oauth/microsoft/login/callback"}
+
+
 def render_compose(cfg: dict) -> dict:
     g, b, r, u, s = cfg["general"], cfg["backend"], cfg["rag"], cfg["users"], cfg["secrets"]
     c = cfg["chat"]
@@ -837,6 +866,21 @@ def render_compose(cfg: dict) -> dict:
     }
     if c["task_model"]:
         webui_env["TASK_MODEL_EXTERNAL"] = c["task_model"]
+    ms = user_sso(cfg)
+    if ms:
+        webui_env.update({
+            "MICROSOFT_CLIENT_ID": ms["client_id"], "MICROSOFT_CLIENT_SECRET": ms["secret"],
+            "MICROSOFT_CLIENT_TENANT_ID": ms["tenant"], "MICROSOFT_REDIRECT_URI": ms["redirect"],
+            "OAUTH_PROVIDER_NAME": "Microsoft", "ENABLE_OAUTH_SIGNUP": "true",
+            "OAUTH_MERGE_ACCOUNTS_BY_EMAIL": "true",  # an existing local account with the same e-mail is taken over
+            "ENABLE_LOGIN_FORM": "false" if u.get("sso_only") else "true",
+            "ENABLE_OAUTH_GROUP_MANAGEMENT": "true" if u.get("sso_groups") else "false",
+            "ENABLE_OAUTH_GROUP_CREATION": "true" if u.get("sso_groups") else "false",
+            "OAUTH_GROUPS_CLAIM": "groups",
+            "ENABLE_OAUTH_ROLE_MANAGEMENT": "true" if u.get("sso_roles") else "false",
+            "OAUTH_ROLES_CLAIM": "roles", "OAUTH_ALLOWED_ROLES": "user,admin", "OAUTH_ADMIN_ROLES": "admin"})
+        if (u.get("sso_domains") or "").strip():
+            webui_env["OAUTH_ALLOWED_DOMAINS"] = ",".join(d.strip() for d in u["sso_domains"].split(",") if d.strip())
     if "hermes-bridge" in active:
         # Hermes as a second connection; every request carries the user, signed (JWT)
         webui_env.pop("OPENAI_API_BASE_URL")
@@ -2197,6 +2241,7 @@ def update_from_form(cfg: dict, data: dict) -> dict:
             else:
                 v = str(v).strip()
             if (section, k) in (("backend", "key"), ("rag", "embedding_key"), ("sso", "client_secret"),
+                                ("users", "sso_client_secret"),
                                 ("backup", "password"), ("backup", "secret")) and v == "":
                 continue  # empty field: keep the stored key
             cfg[section][k] = v

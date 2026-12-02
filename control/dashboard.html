@@ -503,9 +503,21 @@
       <div class="card"><h2>Benutzer</h2>
         <div class="row"><span class="lbl">Registrierung</span>
           <div><label class="switch"><input type="checkbox" id="users.signup"> Benutzer dürfen sich selbst registrieren</label>
-            <div class="hint">Das erste Konto in Open WebUI wird Administrator. Anmeldung mit Entra ID folgt in Version 0.2.</div></div></div>
+            <div class="hint">Das erste Konto in Open WebUI wird Administrator.</div></div></div>
         <div class="row"><label class="lbl" for="users.default_role">Rolle neuer Benutzer</label>
           <div><select id="users.default_role"><option value="pending">Ausstehend (Admin schaltet frei)</option><option value="user">Benutzer (sofort Zugriff)</option></select></div></div>
+        <div class="row"><span class="lbl">Anmeldung mit Microsoft</span>
+          <div><label class="switch"><input type="checkbox" id="users.sso" onchange="ssoUVis()"> Benutzer melden sich in Open WebUI mit ihrem Microsoft-Konto (Entra ID) an</label>
+            <div class="hint">Umleitungs-URI in der App-Registrierung (Plattform „Web“): <code id="usso-redirect"></code>. Neue Konten entstehen bei der ersten Anmeldung mit der Rolle oben; ein vorhandenes Konto mit derselben E-Mail wird übernommen. Entra ID verlangt HTTPS.</div></div></div>
+        <div class="row usso"><span class="lbl">App-Registrierung</span>
+          <div><label class="switch"><input type="checkbox" id="users.sso_own_app" onchange="ssoUVis()"> eigene App (sonst dieselbe wie für die Formica-Verwaltung unter „Konten“, dort dann beide Umleitungs-URIs eintragen)</label></div></div>
+        <div class="row usso usso-own"><label class="lbl" for="users.sso_tenant">Tenant / Client</label>
+          <div><input type="text" id="users.sso_tenant" placeholder="Verzeichnis-ID (Tenant)"> <input type="text" id="users.sso_client_id" placeholder="Anwendungs-ID (Client)"> <input type="password" id="users.sso_client_secret" placeholder="Geheimer Clientschlüssel" autocomplete="new-password"></div></div>
+        <div class="row usso"><span class="lbl">Optionen</span>
+          <div><label class="switch"><input type="checkbox" id="users.sso_only"> nur Microsoft-Anmeldung (Passwort-Formular ausblenden)</label>
+            <label class="switch"><input type="checkbox" id="users.sso_roles"> Zugriff nur mit App-Rolle <code>user</code> oder <code>admin</code> (in Entra unter „App-Rollen“ anlegen und zuweisen; <code>admin</code> wird Open-WebUI-Admin)</label>
+            <label class="switch"><input type="checkbox" id="users.sso_groups"> Entra-Gruppen als Open-WebUI-Gruppen übernehmen (Gruppenanspruch in der Tokenkonfiguration nötig)</label>
+            <input type="text" id="users.sso_domains" placeholder="erlaubte E-Mail-Domänen, z. B. cpbau.de (leer = alle des Tenants)" style="margin-top:6px"></div></div>
       </div>
 
       <div class="card"><h2>Erweitert: eigene Umgebungsvariablen</h2>
@@ -689,6 +701,10 @@ async function loadConfig() {
   embedVisibility();
   for (const k of ["password", "secret"]) { $("backup." + k).value = ""; $("backup." + k).placeholder = CFG.backup[k + "_set"] ? "gespeichert – leer lassen, um es zu behalten" : ""; }
   bkVis();
+  $("users.sso_client_secret").value = "";
+  $("users.sso_client_secret").placeholder = CFG.users.sso_client_secret_set ? "Geheimnis gespeichert" : "Geheimer Clientschlüssel";
+  $("usso-redirect").textContent = r.webui_url.replace(/\/$/, "") + "/oauth/microsoft/login/callback";
+  ssoUVis();
   $("sso.client_secret").value = "";
   $("sso.client_secret").placeholder = CFG.sso.client_secret_set ? "gespeichert – leer lassen, um ihn zu behalten" : "";
   $("sso-redirect").textContent = (CFG.sso.base_url || "https://…").replace(/\/$/, "") + "/auth/callback";
@@ -803,6 +819,11 @@ async function testBackend() {
   $("t-res").innerHTML = r.ok
     ? `<div class="msg ok">Verbunden mit ${esc(r.url)}. Modelle: ${r.models.map(m => `<span class="tag">${esc(m)}</span>`).join("") || "keine"}</div>`
     : `<div class="msg bad">${esc(r.error)}</div>`;
+}
+function ssoUVis() {
+  const on = $("users.sso").checked, own = $("users.sso_own_app").checked;
+  document.querySelectorAll(".usso").forEach((e) => e.classList.toggle("hidden", !on));
+  document.querySelectorAll(".usso-own").forEach((e) => e.classList.toggle("hidden", !on || !own));
 }
 function bkVis() { const t = $("backup.target").value; document.querySelectorAll(".bk-t").forEach((e) => e.classList.toggle("hidden", !e.classList.contains("bk-" + t))); }
 let BK = null;

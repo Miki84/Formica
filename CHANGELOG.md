@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.5.1
+- **Anmeldung der Benutzer in Open WebUI mit Microsoft Entra ID** (Einstellungen → Benutzer): mit der App der Formica-Verwaltung oder einer eigenen. Konten entstehen bei der ersten Anmeldung, vorhandene mit gleicher E-Mail werden übernommen.
+- Optionen: nur Microsoft-Anmeldung, Zugriff nur mit App-Rolle `user`/`admin` (`admin` wird Open-WebUI-Admin), Entra-Gruppen als Open-WebUI-Gruppen, erlaubte E-Mail-Domänen
+- Formica prüft, dass Open WebUI über HTTPS erreichbar ist (Entra-Pflicht)
+
 ## 0.5.0
 - **Sicherung und Wiederherstellung** (neuer Reiter „Sicherung“): alle Daten der Lösungen (Open WebUI, Wissensdatenbanken, Hermes-Profile, Hindsight, n8n, Zertifikate, eigene Lösungen) plus die Formica-Einstellungen mit allen Schlüsseln und Konten. Modelle und Caches werden ausgelassen.
 - Konsistent: die Dienste werden für die Sicherung kurz angehalten
