@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.4.4
+- Hermes: jedes Benutzerprofil bekommt sein eigenes HOME für Werkzeuge (`terminal.home_mode: profile`), damit Git-, SSH- und CLI-Anmeldungen nicht zwischen Benutzern geteilt werden
+- Hermes: nutzt das Standardprofil Hindsight als Gedächtnis, bekommt jedes Benutzerprofil eine eigene Bank (laut Hermes-Doku teilt ein Klon sonst die Bank des Originals)
+
 ## 0.4.3
 - Neue Lösung **Hermes Agent**: Formica stellt Hermes (offizielles Docker-Image) bereit oder verbindet einen vorhandenen Hermes. Im Chat erscheint er als eigenes Modell („Hermes“), das Modell dahinter kommt von MyrmidLM.
 - Ein Hermes-Profil je Benutzer: Die neue Hermes-Bridge erkennt den Benutzer an einer signierten Kennung von Open WebUI (JWT) und legt beim ersten Chat sein Profil an: eigenes Gedächtnis, eigene Skills und Sitzungen, eigener Schlüssel. Hermes bedient alle Profile aus einem Gateway (`/p/<profil>/v1`).

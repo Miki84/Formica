@@ -193,7 +193,25 @@ def policy_block(profile_dir: Path, role: str) -> dict:
     full = TERMINAL == "all" or (TERMINAL == "admins" and role == "admin")
     ws = profile_dir / "workspace"
     ws.mkdir(parents=True, exist_ok=True)
-    return {"agent.disabled_toolsets": None if full else list(RISKY_TOOLSETS), "terminal.cwd": str(ws)}
+    # home_mode profile: git/ssh/CLI logins of tool calls live in the profile, not in a shared HOME
+    return {"agent.disabled_toolsets": None if full else list(RISKY_TOOLSETS), "terminal.cwd": str(ws),
+            "terminal.home_mode": "profile"}
+
+
+def own_memory_bank(pdir: Path, name: str) -> None:
+    """A cloned Hindsight config still points at the source's memory bank (Hermes docs,
+    profiles): give the user's profile its own bank, so memories never mix."""
+    for f in [pdir / "hindsight" / "config.json", pdir / "hindsight.json"]:
+        if f.exists():
+            try:
+                d = json.loads(f.read_text())
+            except ValueError:
+                continue
+            d["bank_id"] = name
+            if "profile" in d:
+                d["profile"] = name
+            f.write_text(json.dumps(d, indent=2))
+            log(f"{name}: eigene Hindsight-Bank")
 
 
 def slug(text: str) -> str:
@@ -228,6 +246,8 @@ def create_profile(name: str, role: str) -> str:
         for f in ("config.yaml", "SOUL.md"):
             if (HOME / f).exists() and not (pdir / f).exists():
                 shutil.copy2(HOME / f, pdir / f)
+        if (HOME / "hindsight").is_dir() and not (pdir / "hindsight").exists():
+            shutil.copytree(HOME / "hindsight", pdir / "hindsight", symlinks=True)
         if (HOME / "skills").is_dir() and not (pdir / "skills").exists():
             shutil.copytree(HOME / "skills", pdir / "skills", symlinks=True)
         if (HOME / ".env").exists() and not (pdir / ".env").exists():
@@ -244,6 +264,7 @@ def create_profile(name: str, role: str) -> str:
             (pdir / "memories" / f).unlink()
         except OSError:
             pass
+    own_memory_bank(pdir, name)
     key = secrets.token_hex(24)
     env_set(pdir / ".env", {"API_SERVER_KEY": key})
     yaml_update(pdir / "config.yaml", {**model_block(), **policy_block(pdir, role)})
