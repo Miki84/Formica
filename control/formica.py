@@ -115,6 +115,8 @@ IMAGES = {
     "images-model": "curlimages/curl:latest",
     "hermes": "nousresearch/hermes-agent:latest",
     "hermes-bridge-slim": "python:3.12-slim",  # bridge without a local Hermes (mode connect)
+    "hindsight": "images.hindsight.ai/hindsight:latest",
+    "hindsight-db": "pgvector/pgvector:pg17",
 }
 IMAGES_CUDA = "ghcr.io/leejet/stable-diffusion.cpp:master-cuda"
 
@@ -135,6 +137,8 @@ MODULES = [
     ("hermes-init", "Hermes einrichten", "Schreibt Modell und API-Server in die Hermes-Konfiguration", True),
     ("hermes", "Hermes Agent", "KI-Agent mit Werkzeugen, Gedächtnis und Skills (ein Profil je Benutzer)", True),
     ("hermes-bridge", "Hermes-Bridge", "Verbindet Open WebUI mit Hermes, ordnet jedem Benutzer sein Profil zu", True),
+    ("hindsight-db", "Hindsight-Datenbank", "PostgreSQL mit pgvector für das Langzeitgedächtnis", True),
+    ("hindsight", "Hindsight", "Langzeitgedächtnis für Hermes (Fakten, Personen, Zusammenhänge), mit Oberfläche", True),
 ]
 
 # Solutions (what the cockpit shows): a solution or a bundle of services.
@@ -153,6 +157,10 @@ CATALOG = [
     {"id": "hermes", "label": "Hermes Agent", "icon": "agent",
      "desc": "KI-Agent (Nous Research) im Chat als eigenes Modell, mit eigenem Gedächtnis und Skills je Benutzer",
      "services": ["hermes-init", "hermes", "hermes-bridge"]},
+    {"id": "hindsight", "label": "Hindsight (Gedächtnis)", "icon": "brain",
+     "desc": "Langzeitgedächtnis für Hermes: merkt sich Fakten und Zusammenhänge, eine Bank je Benutzer",
+     "services": ["hindsight-db", "hindsight"], "web": ("hindsight", 9999),
+     "routing": {"type": "port", "port": 9999, "sub": "memory"}},
     {"id": "n8n", "label": "n8n", "icon": "flow",
      "desc": "Workflows und Automatisierung", "services": ["n8n"], "web": ("n8n", 5678),
      "routing": {"type": "port", "port": 5678, "sub": "n8n"}},
@@ -266,7 +274,8 @@ def load_config() -> dict:
         sec = cfg.setdefault("secrets", {})
         changed = False
         for k in ("pg_password", "qdrant_key", "webui_secret", "searxng_secret", "files_key",
-                  "hermes_key", "hermes_bridge_key", "hermes_jwt"):
+                  "hermes_key", "hermes_bridge_key", "hermes_jwt", "hindsight_db", "hindsight_key",
+                  "hindsight_ui"):
             if not sec.get(k):
                 sec[k] = secrets.token_hex(24)  # hex: safe inside URLs
                 changed = True
@@ -342,6 +351,7 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                            "ext_model": "", "workflow": "", "nodes": "", "backend_info": {}},
                 "hermes": {"mode": "deploy", "users": "per_user", "model": "", "context": "", "name": "Hermes",
                            "terminal": "admins", "url": "", "key": "", "mapping": "", "fallback": "deny"},
+                "hindsight": {"mode": "deploy", "model": "", "reranker": "local", "url": "", "key": ""},
                 }.get(sid, {})
     settings.update(raw.get("settings") or {})
     return {"enabled": bool(cat.get("core") or raw.get("enabled")), "routing": routing, "settings": settings}
@@ -365,6 +375,8 @@ def enabled_services(cfg: dict) -> list[str]:
                 continue
             if svc in ("hermes", "hermes-init") and solution_conf(cfg, "hermes")["settings"]["mode"] == "connect":
                 continue
+            if svc in ("hindsight", "hindsight-db") and solution_conf(cfg, "hindsight")["settings"]["mode"] == "connect":
+                continue
             out.append(svc)
     out += ["custom-" + c["id"] for c in custom_solutions(cfg) if c.get("enabled", True)]
     return out
@@ -379,6 +391,8 @@ def web_routes(cfg: dict) -> list[dict]:
     routes = []
     for cat in CATALOG:
         sc = solution_conf(cfg, cat["id"])
+        if cat["id"] == "hindsight" and sc["settings"].get("mode") == "connect":
+            continue  # runs elsewhere: no web interface here
         if cat.get("web") and sc["enabled"] and sc["routing"].get("type") in ("port", "subdomain"):
             svc, port = cat["web"]
             routes.append({"id": cat["id"], "label": cat["label"], "upstream": f"{svc}:{port}", **sc["routing"]})
@@ -466,6 +480,12 @@ def validate(cfg: dict) -> list[str]:
             errs.append("Hermes Agent: bitte die Adresse des vorhandenen Hermes angeben.")
         if hc["settings"].get("mode") != "connect" and not hermes_model(cfg):
             errs.append("Hermes Agent: bitte das Modell aus MyrmidLM angeben, mit dem Hermes arbeitet.")
+    dc = solution_conf(cfg, "hindsight")
+    if dc["enabled"]:
+        if dc["settings"].get("mode") == "connect" and not dc["settings"].get("url"):
+            errs.append("Hindsight (Gedächtnis): bitte die Adresse des vorhandenen Hindsight angeben.")
+        if dc["settings"].get("mode") != "connect" and not (dc["settings"].get("model") or hermes_model(cfg)):
+            errs.append("Hindsight (Gedächtnis): bitte das Modell aus MyrmidLM angeben, mit dem Hindsight Fakten auswertet.")
     r = cfg["rag"]
     if not (200 <= int(r["chunk_size"]) <= 8000):
         errs.append("Chunk-Größe zwischen 200 und 8000.")
@@ -590,6 +610,52 @@ def hermes_model(cfg: dict) -> str:
     return (hs.get("model") or cfg["chat"].get("task_model") or "").strip()
 
 
+def hindsight_endpoint(cfg: dict) -> tuple[str, str]:
+    """(API URL, key) of Hindsight for Hermes, or ('', '') when the solution is off."""
+    hc = solution_conf(cfg, "hindsight")
+    if not hc["enabled"]:
+        return "", ""
+    st = hc["settings"]
+    if st.get("mode") == "connect":
+        return (st.get("url") or "").rstrip("/"), st.get("key") or ""
+    return "http://hindsight:8888", cfg["secrets"]["hindsight_key"]
+
+
+def hindsight_services(cfg: dict) -> dict:
+    """Hindsight (Vectorize) with its own PostgreSQL + pgvector. Language model and
+    embeddings come from MyrmidLM / Formica, so it needs no API key of its own."""
+    s, b = cfg["secrets"], cfg["backend"]
+    st = solution_conf(cfg, "hindsight")["settings"]
+    emb_url, emb_key, emb_model = embedding_endpoint(cfg)
+    return {
+        "hindsight-db": {
+            "image": IMAGES["hindsight-db"], "restart": "unless-stopped",
+            "environment": {"POSTGRES_USER": "hindsight", "POSTGRES_PASSWORD": s["hindsight_db"],
+                            "POSTGRES_DB": "hindsight"},
+            "volumes": ["hindsight_db:/var/lib/postgresql/data"],
+            "healthcheck": {"test": ["CMD-SHELL", "pg_isready -U hindsight -d hindsight"],
+                            "interval": "10s", "timeout": "5s", "retries": 10},
+            "networks": ["formica"]},
+        "hindsight": {
+            "image": IMAGES["hindsight"], "restart": "unless-stopped", "stop_grace_period": "75s",
+            "depends_on": {"hindsight-db": {"condition": "service_healthy"}},
+            "environment": {
+                "HINDSIGHT_API_DATABASE_URL": f"postgresql://hindsight:{s['hindsight_db']}@hindsight-db:5432/hindsight",
+                "HINDSIGHT_API_LLM_PROVIDER": "openai", "HINDSIGHT_API_LLM_BASE_URL": b["url"],
+                "HINDSIGHT_API_LLM_API_KEY": b["key"] or "none",
+                "HINDSIGHT_API_LLM_MODEL": (st.get("model") or hermes_model(cfg) or "").strip(),
+                "HINDSIGHT_API_EMBEDDINGS_PROVIDER": "openai", "HINDSIGHT_API_EMBEDDINGS_OPENAI_BASE_URL": emb_url,
+                "HINDSIGHT_API_EMBEDDINGS_OPENAI_API_KEY": emb_key, "HINDSIGHT_API_EMBEDDINGS_OPENAI_MODEL": emb_model,
+                "HINDSIGHT_API_EMBEDDINGS_OPENAI_BATCH_SIZE": "16",
+                "HINDSIGHT_API_RERANKER_PROVIDER": st.get("reranker") or "local",
+                "HINDSIGHT_API_TENANT_EXTENSION": "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension",
+                "HINDSIGHT_API_TENANT_API_KEY": s["hindsight_key"],
+                "HINDSIGHT_CP_DATAPLANE_API_KEY": s["hindsight_key"], "HINDSIGHT_CP_ACCESS_KEY": s["hindsight_ui"],
+                "HINDSIGHT_API_MODEL_INIT_TIMEOUT": "900"},
+            "volumes": ["hindsight_cache:/home/hindsight/.cache"], "networks": ["formica"]},
+    }
+
+
 def hermes_services(cfg: dict, active: list) -> dict:
     """Hermes Agent (official image, one gateway for all profiles), its one-shot setup and
     the bridge from Open WebUI (one profile per user)."""
@@ -604,6 +670,9 @@ def hermes_services(cfg: dict, active: list) -> dict:
            "HB_CONTEXT": str(hs.get("context") or ""), "HERMES_HOME": "/opt/data", "PYTHONUNBUFFERED": "1"}
     if "searxng" in active:
         env["HB_SEARXNG"] = "http://searxng:8080"
+    hs_url, hs_key = hindsight_endpoint(cfg)
+    if hs_url:
+        env.update({"HB_HINDSIGHT_URL": hs_url, "HB_HINDSIGHT_KEY": hs_key})
     out = {}
     if deploy:
         env.update({"HB_HERMES_URL": "http://hermes:8642", "HB_HERMES_KEY": s["hermes_key"]})
@@ -612,10 +681,13 @@ def hermes_services(cfg: dict, active: list) -> dict:
             "image": IMAGES["hermes"], "user": "0:0", "restart": "no", "entrypoint": py, "command": ["--init"],
             "environment": env, "volumes": ["hermes_data:/opt/data", f"{bridge_dir}:/bridge:ro"],
             "networks": ["formica"]}
+        deps = {"hermes-init": {"condition": "service_completed_successfully"}}
+        if hs_url == "http://hindsight:8888":
+            deps["hindsight"] = {"condition": "service_started"}
         out["hermes"] = {
             "image": IMAGES["hermes"], "restart": "unless-stopped", "command": ["gateway", "run"],
             "environment": {"SEARXNG_URL": env["HB_SEARXNG"]} if env.get("HB_SEARXNG") else {},
-            "depends_on": {"hermes-init": {"condition": "service_completed_successfully"}},
+            "depends_on": deps,
             "volumes": ["hermes_data:/opt/data"], "networks": ["formica"]}
         out["hermes-bridge"] = {
             "image": IMAGES["hermes"], "user": "10000:10000", "restart": "unless-stopped", "entrypoint": py,
@@ -895,6 +967,8 @@ def render_compose(cfg: dict) -> dict:
         services["images"] = svc
     if "hermes-bridge" in active:
         services.update(hermes_services(cfg, active))
+    if "hindsight" in active:
+        services.update(hindsight_services(cfg))
     custom_vols = []
     for cs in custom_solutions(cfg):
         if not cs.get("enabled", True):
@@ -923,7 +997,8 @@ def render_compose(cfg: dict) -> dict:
         "services": services,
         "volumes": {v: {} for v in ("caddy_data", "caddy_config", "openwebui_data", "postgres_data",
                                     "qdrant_data", "embeddings_models", "whisper_models", "n8n_data",
-                                    "files_data", "images_models", "hermes_data",
+                                    "files_data", "images_models", "hermes_data", "hindsight_db",
+                                    "hindsight_cache",
                                     *custom_vols)},
         "networks": {"formica": {}},
     }
@@ -1154,6 +1229,7 @@ def solutions_status(cfg: dict) -> list[dict]:
                     "settings": {**{k: v for k, v in sc["settings"].items() if k != "key"},
                                  **({"key_set": bool(sc["settings"].get("key"))} if "key" in sc["settings"] else {})},
                     "url": webui_url(cfg) if cat["id"] == "chat" else (route_url(cfg, rt) if rt else None),
+                    **({"ui_key": cfg["secrets"]["hindsight_ui"]} if cat["id"] == "hindsight" else {}),
                     "state": overall(members, sc["enabled"]),
                     "members": [{"name": n, "label": next((m[1] for m in MODULES if m[0] == n), n),
                                  "state": svc.get(n, {}).get("state", "aus"), "image": IMAGES.get(n, "")}
@@ -1939,6 +2015,18 @@ class Handler(BaseHTTPRequestHandler):
                                re.match(r"^\s*\S+@\S+\s*=\s*[a-z0-9][a-z0-9_-]*\s*:\s*\S+\s*$", ln)]
                         if bad:
                             return self._json(400, {"error": f"Zuordnung: „{bad[0].strip()}“ – Format: name@firma.de = profil:key"})
+                    if sid == "hindsight":
+                        if ds.get("mode") in ("deploy", "connect"):
+                            st["mode"] = ds["mode"]
+                        if ds.get("reranker") in ("local", "rrf"):
+                            st["reranker"] = ds["reranker"]
+                        for k in ("model", "url"):
+                            if k in ds:
+                                st[k] = str(ds[k]).strip().rstrip("/")
+                        if st.get("url") and not re.match(r"^https?://", st["url"]):
+                            st["url"] = "http://" + st["url"]
+                        if ds.get("key"):
+                            st["key"] = str(ds["key"]).strip()
                     if sid == "files" and ds.get("keep_days") is not None:
                         st["keep_days"] = max(1, min(365, float(ds["keep_days"])))
                     if sid == "images":

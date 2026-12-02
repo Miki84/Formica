@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.4.5
+- Neue Lösung **Hindsight (Gedächtnis)**: Formica stellt Hindsight (Vectorize) mit eigener PostgreSQL/pgvector bereit oder verbindet einen vorhandenen Hindsight. Sprachmodell von MyrmidLM, Embeddings von Formica, API mit Schlüssel, Oberfläche mit Zugangsschlüssel (Port 9999 oder Subdomain).
+- Hermes nutzt Hindsight automatisch als Gedächtnis: Formica installiert das Hindsight-Plugin, und jedes Hermes-Profil (also jeder Benutzer) bekommt seine eigene Bank `hermes-<profil>`. Ausschalten nimmt die Einstellung wieder zurück.
+
 ## 0.4.4
 - Hermes: jedes Benutzerprofil bekommt sein eigenes HOME für Werkzeuge (`terminal.home_mode: profile`), damit Git-, SSH- und CLI-Anmeldungen nicht zwischen Benutzern geteilt werden
 - Hermes: nutzt das Standardprofil Hindsight als Gedächtnis, bekommt jedes Benutzerprofil eine eigene Bank (laut Hermes-Doku teilt ein Klon sonst die Bank des Originals)

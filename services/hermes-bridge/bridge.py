@@ -59,6 +59,9 @@ LLM_KEY = ENV("HB_LLM_KEY") or ""
 LLM_MODEL = ENV("HB_LLM_MODEL") or ""
 CONTEXT = ENV("HB_CONTEXT") or ""
 SEARXNG = ENV("HB_SEARXNG") or ""
+HINDSIGHT_URL = (ENV("HB_HINDSIGHT_URL") or "").rstrip("/")  # long-term memory (Hindsight), empty = off
+HINDSIGHT_KEY = ENV("HB_HINDSIGHT_KEY") or ""
+BANK_TEMPLATE = "hermes-{profile}"  # one Hindsight bank per Hermes profile, so per user
 # tools that reach the container's file system: profiles do not sandbox them
 RISKY_TOOLSETS = ["terminal", "code_execution", "file"]
 RESERVED = {"hermes", "default", "test", "tmp", "root", "sudo"}
@@ -246,8 +249,9 @@ def create_profile(name: str, role: str) -> str:
         for f in ("config.yaml", "SOUL.md"):
             if (HOME / f).exists() and not (pdir / f).exists():
                 shutil.copy2(HOME / f, pdir / f)
-        if (HOME / "hindsight").is_dir() and not (pdir / "hindsight").exists():
-            shutil.copytree(HOME / "hindsight", pdir / "hindsight", symlinks=True)
+        for d in ("hindsight", "plugins"):
+            if (HOME / d).is_dir() and not (pdir / d).exists():
+                shutil.copytree(HOME / d, pdir / d, symlinks=True)
         if (HOME / "skills").is_dir() and not (pdir / "skills").exists():
             shutil.copytree(HOME / "skills", pdir / "skills", symlinks=True)
         if (HOME / ".env").exists() and not (pdir / ".env").exists():
@@ -265,6 +269,8 @@ def create_profile(name: str, role: str) -> str:
         except OSError:
             pass
     own_memory_bank(pdir, name)
+    if HINDSIGHT_URL:
+        hindsight_profile(pdir)
     key = secrets.token_hex(24)
     env_set(pdir / ".env", {"API_SERVER_KEY": key})
     yaml_update(pdir / "config.yaml", {**model_block(), **policy_block(pdir, role)})
@@ -502,6 +508,44 @@ class Handler(BaseHTTPRequestHandler):
 # init and list
 # ---------------------------------------------------------------------------
 
+def hindsight_profile(pdir: Path) -> None:
+    """Hindsight as the profile's memory provider: the server from Formica, a bank per profile."""
+    env_set(pdir / ".env", {"HINDSIGHT_API_URL": HINDSIGHT_URL, "HINDSIGHT_API_KEY": HINDSIGHT_KEY or None})
+    yaml_update(pdir / "config.yaml", {"memory.provider": "hindsight"})
+    f = pdir / "hindsight" / "config.json"
+    d = read_json(f, {})
+    d.update({"mode": "local_external", "api_url": HINDSIGHT_URL, "bank_id_template": BANK_TEMPLATE})
+    d.pop("api_key", None)  # the key lives in .env
+    d.setdefault("bank_id", "hermes-" + (pdir.name if pdir != HOME else "default"))
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(d, indent=2))
+    if pdir != HOME and (HOME / "plugins" / "hindsight").is_dir() and not (pdir / "plugins" / "hindsight").exists():
+        shutil.copytree(HOME / "plugins" / "hindsight", pdir / "plugins" / "hindsight", symlinks=True)
+
+
+def hindsight_off(pdir: Path) -> None:
+    """Formica's Hindsight was switched off: drop it where Formica had set it."""
+    if env_get(pdir / ".env", "HINDSIGHT_API_URL") == read_json(STATE / "hindsight.json", {}).get("url"):
+        env_set(pdir / ".env", {"HINDSIGHT_API_URL": None, "HINDSIGHT_API_KEY": None})
+        yaml_update(pdir / "config.yaml", {"memory.provider": None})
+
+
+def install_hindsight_plugin() -> None:
+    """Hindsight is a plugin from the Hermes catalog; installed once into the data volume."""
+    if (HOME / "plugins" / "hindsight").is_dir():
+        return
+    if not Path(HERMES_BIN).exists():
+        log("Hindsight-Plugin: hermes nicht gefunden")
+        return
+    try:
+        r = subprocess.run([HERMES_BIN, "plugins", "install", "hindsight", "--enable"], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=900,
+                           env={**os.environ, "HERMES_HOME": str(HOME), "HERMES_DOCKER_EXEC_AS_ROOT": "1"})
+        log(f"Hindsight-Plugin installiert (Code {r.returncode}) {(r.stdout + r.stderr)[-300:].strip()}")
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"Hindsight-Plugin: {e}")
+
+
 def init() -> None:
     """Before the gateway starts: API server on, the model from Formica, one gateway for
     all profiles; the same model and tool policy for every user profile."""
@@ -510,17 +554,26 @@ def init() -> None:
                             "API_SERVER_KEY": HERMES_KEY, "SEARXNG_URL": SEARXNG or None})
     yaml_update(HOME / "config.yaml", {**model_block(), "gateway.multiplex_profiles": True})
     users = read_json(USERS, {})
+    STATE.mkdir(parents=True, exist_ok=True)
+    if HINDSIGHT_URL:
+        install_hindsight_plugin()
+        hindsight_profile(HOME)
+    else:
+        hindsight_off(HOME)
     for rec in users.values():
         pdir = HOME / "profiles" / rec["profile"]
         if pdir.is_dir():
             yaml_update(pdir / "config.yaml", {**model_block(), **policy_block(pdir, rec.get("role") or "user")})
             if SEARXNG:
                 env_set(pdir / ".env", {"SEARXNG_URL": SEARXNG})
-    STATE.mkdir(parents=True, exist_ok=True)
-    for p in [HOME / ".env", HOME / "config.yaml", STATE] + [HOME / "profiles" / r["profile"] for r in users.values()]:
+            hindsight_profile(pdir) if HINDSIGHT_URL else hindsight_off(pdir)
+    write_json(STATE / "hindsight.json", {"url": HINDSIGHT_URL})
+    for p in [HOME / ".env", HOME / "config.yaml", STATE, HOME / "hindsight", HOME / "plugins", HOME / "installs"] \
+            + [HOME / "profiles" / r["profile"] for r in users.values()]:
         if p.exists():
             chown_tree(p) if p.is_dir() else (os.lchown(p, HERMES_UID, HERMES_UID) if os.geteuid() == 0 else None)
-    log(f"init: Modell {LLM_MODEL or '(unverändert)'}, {len(users)} Benutzerprofile")
+    log(f"init: Modell {LLM_MODEL or '(unverändert)'}, {len(users)} Benutzerprofile, "
+        f"Gedächtnis {'Hindsight ' + HINDSIGHT_URL if HINDSIGHT_URL else 'eingebaut'}")
 
 
 def main() -> None:
