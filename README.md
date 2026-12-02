@@ -17,6 +17,7 @@ Formica (lateinisch „Ameise“) ist das Gegenstück zu [MyrmidLM](https://gith
 | SearXNG (optional) | Websuche in Open WebUI |
 | Whisper (optional) | Spracheingabe im Chat |
 | n8n (optional) | Workflows und Automatisierung |
+| Hermes Agent (optional) | KI-Agent von Nous Research im Chat als eigenes Modell; ein Hermes-Profil (Gedächtnis, Skills, Sitzungen) je Open-WebUI-Benutzer, bereitgestellt oder als vorhandener Hermes angebunden |
 | Dateien erzeugen (optional) | Excel, Word, PDF und CSV aus dem Chat |
 | Bilder erzeugen (optional) | Stable Diffusion über stable-diffusion.cpp oder einen externen Dienst |
 | Eigene Lösungen | beliebige Container, über Port oder Subdomain erreichbar |

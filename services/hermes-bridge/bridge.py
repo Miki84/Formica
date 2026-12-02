@@ -1,0 +1,520 @@
+#!/usr/bin/env python3
+"""Formica Hermes bridge: Open WebUI <-> Hermes Agent, one Hermes profile per user.
+
+Open WebUI sends each chat request with a signed user token (FORWARD_USER_INFO_HEADER_JWT).
+The bridge checks it, finds the user's Hermes profile (creates it on first use: own memory,
+skills, sessions and key) and passes the request on to the Hermes gateway at
+/p/<profile>/v1/... (Hermes serves every profile from one gateway, "multiplexing").
+
+Modes (environment HB_MODE):
+  deploy   Hermes runs next to it (Formica): the bridge creates and configures profiles
+           in the shared data volume (HERMES_HOME).
+  connect  an existing Hermes: profiles are not created here; users are mapped by e-mail
+           to a profile and its key (HB_MAPPING) or share the default profile.
+
+Commands:
+  bridge.py            serve (port HB_PORT, default 8650)
+  bridge.py --init     (deploy, as root, before Hermes starts) write the gateway's API
+                       server settings, the model from Formica and the profile policies
+  bridge.py --list     the user -> profile list as JSON
+
+Only the standard library is needed; ruamel.yaml (in the Hermes image) keeps the
+comments of config.yaml when the bridge edits it.
+"""
+
+import base64
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ENV = os.environ.get
+HOME = Path(ENV("HERMES_HOME") or "/opt/data")
+STATE = HOME / "formica"
+USERS = STATE / "users.json"
+HERMES_BIN = ENV("HB_HERMES_BIN") or "/opt/hermes/.venv/bin/hermes"
+HERMES_UID = int(ENV("HB_UID") or 10000)
+MODE = ENV("HB_MODE") or "deploy"
+PER_USER = (ENV("HB_USERS") or "per_user") == "per_user"
+KEY = ENV("HB_KEY") or ""
+JWT_SECRET = ENV("HB_JWT_SECRET") or ""
+MODEL_NAME = ENV("HB_MODEL_NAME") or "Hermes"
+HERMES_URL = (ENV("HB_HERMES_URL") or "http://hermes:8642").rstrip("/")
+HERMES_KEY = ENV("HB_HERMES_KEY") or ""
+TERMINAL = ENV("HB_TERMINAL") or "admins"  # admins | all | none
+FALLBACK = ENV("HB_FALLBACK") or "deny"  # connect + per_user, unmapped users: deny | shared
+LLM_URL = (ENV("HB_LLM_URL") or "").rstrip("/")
+LLM_KEY = ENV("HB_LLM_KEY") or ""
+LLM_MODEL = ENV("HB_LLM_MODEL") or ""
+CONTEXT = ENV("HB_CONTEXT") or ""
+SEARXNG = ENV("HB_SEARXNG") or ""
+# tools that reach the container's file system: profiles do not sandbox them
+RISKY_TOOLSETS = ["terminal", "code_execution", "file"]
+RESERVED = {"hermes", "default", "test", "tmp", "root", "sudo"}
+LOCK = threading.Lock()
+_alias_cache: dict = {}
+
+
+def log(msg: str) -> None:
+    print(f"[bridge] {msg}", flush=True)
+
+
+# ---------------------------------------------------------------------------
+# small file helpers
+# ---------------------------------------------------------------------------
+
+def read_json(path: Path, default):
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return default
+
+
+def write_json(path: Path, data) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False))
+    os.chmod(tmp, 0o600)
+    tmp.replace(path)
+
+
+def env_set(path: Path, values: dict) -> None:
+    """Sets (or with None removes) KEY=value lines in a .env file, keeps the rest."""
+    lines = path.read_text().splitlines() if path.exists() else []
+    out, seen = [], set()
+    for line in lines:
+        k = line.split("=", 1)[0].strip() if "=" in line and not line.lstrip().startswith("#") else None
+        if k in values:
+            seen.add(k)
+            if values[k] is not None:
+                out.append(f"{k}={values[k]}")
+            continue
+        out.append(line)
+    out += [f"{k}={v}" for k, v in values.items() if k not in seen and v is not None]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(out) + "\n")
+    os.chmod(path, 0o600)
+
+
+def env_get(path: Path, key: str) -> str:
+    try:
+        for line in path.read_text().splitlines():
+            if line.startswith(key + "="):
+                return line.split("=", 1)[1].strip().strip('"').strip("'")
+    except OSError:
+        pass
+    return ""
+
+
+def yaml_update(path: Path, changes: dict) -> None:
+    """Sets dotted keys in a YAML file (``None`` removes). Uses ruamel.yaml round-trip
+    (keeps comments) when available, else a plain JSON-compatible YAML dump."""
+    try:
+        from ruamel.yaml import YAML  # type: ignore
+
+        y = YAML()
+        y.preserve_quotes = True
+        data = y.load(path.read_text()) if path.exists() and path.read_text().strip() else None
+        if data is None:
+            from ruamel.yaml.comments import CommentedMap  # type: ignore
+
+            data = CommentedMap()
+        for dotted, value in changes.items():
+            node = data
+            parts = dotted.split(".")
+            for p in parts[:-1]:
+                if p not in node or not isinstance(node[p], dict):
+                    node[p] = type(data)()
+                node = node[p]
+            if value is None:
+                node.pop(parts[-1], None)
+            else:
+                node[parts[-1]] = value
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with open(path, "w") as f:
+            y.dump(data, f)
+    except ImportError:
+        data = {}
+        if path.exists() and path.read_text().strip():
+            try:
+                data = json.loads(path.read_text())
+            except ValueError:
+                raise RuntimeError(f"{path}: YAML bearbeiten braucht ruamel.yaml (im Hermes-Image enthalten)")
+        for dotted, value in changes.items():
+            node = data
+            parts = dotted.split(".")
+            for p in parts[:-1]:
+                node = node.setdefault(p, {})
+            if value is None:
+                node.pop(parts[-1], None)
+            else:
+                node[parts[-1]] = value
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(data, indent=2))  # JSON is valid YAML
+
+
+def chown_tree(path: Path) -> None:
+    if os.geteuid() != 0:
+        return
+    for root, dirs, files in os.walk(path):
+        for n in [root] + [os.path.join(root, x) for x in dirs + files]:
+            try:
+                os.lchown(n, HERMES_UID, HERMES_UID)
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------
+# profiles (deploy mode)
+# ---------------------------------------------------------------------------
+
+def model_block() -> dict:
+    if not (LLM_URL and LLM_MODEL):
+        return {}
+    out = {"model.provider": "custom", "model.base_url": LLM_URL, "model.default": LLM_MODEL,
+           "model.api_key": LLM_KEY or "none"}
+    if CONTEXT.isdigit():
+        out["model.context_length"] = int(CONTEXT)
+    return out
+
+
+def policy_block(profile_dir: Path, role: str) -> dict:
+    full = TERMINAL == "all" or (TERMINAL == "admins" and role == "admin")
+    ws = profile_dir / "workspace"
+    ws.mkdir(parents=True, exist_ok=True)
+    return {"agent.disabled_toolsets": None if full else list(RISKY_TOOLSETS), "terminal.cwd": str(ws)}
+
+
+def slug(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return s[:40] or "user"
+
+
+def new_profile_name(email: str, uid: str, taken: set) -> str:
+    base = "u-" + slug(email.split("@")[0] if email else uid)
+    name = base
+    if name in taken or name in RESERVED or (HOME / "profiles" / name).exists():
+        name = f"{base}-{hashlib.sha1(uid.encode()).hexdigest()[:6]}"
+    return name[:64]
+
+
+def create_profile(name: str, role: str) -> str:
+    """Creates a Hermes profile from the default profile (model, SOUL, skills), with an
+    empty memory, its own API key and the tool policy for the user's role."""
+    pdir = HOME / "profiles" / name
+    ok = False
+    if Path(HERMES_BIN).exists() and not pdir.exists():
+        try:
+            r = subprocess.run([HERMES_BIN, "profile", "create", name, "--clone"], capture_output=True,
+                               text=True, timeout=180, env={**os.environ, "HERMES_HOME": str(HOME)})
+            ok = r.returncode == 0 and pdir.is_dir()
+            if not ok:
+                log(f"hermes profile create {name}: Code {r.returncode}: {(r.stderr or r.stdout)[-300:]}")
+        except (OSError, subprocess.SubprocessError) as e:
+            log(f"hermes profile create {name}: {e}")
+    if not ok:  # by hand: what --clone copies, without channels
+        pdir.mkdir(parents=True, exist_ok=True)
+        for f in ("config.yaml", "SOUL.md"):
+            if (HOME / f).exists() and not (pdir / f).exists():
+                shutil.copy2(HOME / f, pdir / f)
+        if (HOME / "skills").is_dir() and not (pdir / "skills").exists():
+            shutil.copytree(HOME / "skills", pdir / "skills", symlinks=True)
+        if (HOME / ".env").exists() and not (pdir / ".env").exists():
+            drop = re.compile(r"^(API_SERVER_|TELEGRAM_|DISCORD_|SLACK_|WHATSAPP_|SIGNAL_|MATRIX_|WEBHOOK_|"
+                              r"MSGRAPH_|WECOM_|EMAIL_|SMS_|MATTERMOST_|HOMEASSISTANT_TOKEN|GATEWAY_)")
+            keep = [ln for ln in (HOME / ".env").read_text().splitlines() if not drop.match(ln)]
+            (pdir / ".env").write_text("\n".join(keep) + "\n")
+        if not (pdir / "SOUL.md").exists():
+            (pdir / "SOUL.md").write_text("")
+        yaml_update(pdir / "config.yaml", {"gateway.multiplex_profiles": None, "platforms": None})
+    # own, empty memory (a clone copies the default profile's MEMORY.md / USER.md)
+    for f in ("MEMORY.md", "USER.md"):
+        try:
+            (pdir / "memories" / f).unlink()
+        except OSError:
+            pass
+    key = secrets.token_hex(24)
+    env_set(pdir / ".env", {"API_SERVER_KEY": key})
+    yaml_update(pdir / "config.yaml", {**model_block(), **policy_block(pdir, role)})
+    return key
+
+
+def wait_served(name: str, key: str, timeout: int = 90) -> bool:
+    """The gateway serves a new profile at /p/<name>/ once it has seen its directory."""
+    end = time.time() + timeout
+    while time.time() < end:
+        try:
+            st, body = hermes_get(f"/p/{name}/v1/models", key)
+            if st == 200:
+                return True
+        except OSError:
+            pass
+        time.sleep(2)
+    return False
+
+
+def profile_for(user: dict) -> tuple[str, str]:
+    """(path prefix, key) of the user's Hermes profile; '' prefix = default profile."""
+    if not PER_USER:
+        return "", HERMES_KEY
+    email = (user.get("email") or "").strip().lower()
+    if MODE == "connect":
+        mapping = json.loads(ENV("HB_MAPPING") or "{}")
+        m = mapping.get(email)
+        if m:
+            return f"/p/{m['profile']}", m.get("key") or HERMES_KEY
+        if FALLBACK == "shared":
+            return "", HERMES_KEY
+        raise PermissionError(f"Für {email or 'diesen Benutzer'} ist in Formica kein Hermes-Profil zugeordnet.")
+    uid = user["id"]
+    role = user.get("role") or "user"
+    with LOCK:
+        users = read_json(USERS, {})
+        rec = users.get(uid)
+        if rec and (HOME / "profiles" / rec["profile"]).is_dir():
+            if rec.get("role") != role:  # role changed in Open WebUI: tool policy follows
+                pdir = HOME / "profiles" / rec["profile"]
+                yaml_update(pdir / "config.yaml", policy_block(pdir, role))
+                rec["role"] = role
+                write_json(USERS, users)
+            if rec.get("email") != email or rec.get("name") != user.get("name"):
+                rec.update(email=email, name=user.get("name") or "")
+                write_json(USERS, users)
+            return f"/p/{rec['profile']}", rec["key"]
+        name = new_profile_name(email, uid, {r["profile"] for r in users.values()})
+        log(f"neues Profil {name} für {email or uid} ({role})")
+        key = create_profile(name, role)
+        users[uid] = {"profile": name, "key": key, "email": email, "name": user.get("name") or "",
+                      "role": role, "created": int(time.time())}
+        write_json(USERS, users)
+    if not wait_served(name, key):
+        raise TimeoutError(f"Hermes bedient das neue Profil {name} noch nicht. Bitte gleich noch einmal senden.")
+    return f"/p/{name}", key
+
+
+# ---------------------------------------------------------------------------
+# identity: the signed token from Open WebUI
+# ---------------------------------------------------------------------------
+
+def b64url(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def verify_jwt(token: str) -> dict:
+    try:
+        head, body, sig = token.split(".")
+        if json.loads(b64url(head)).get("alg") != "HS256":
+            raise ValueError("alg")
+        want = hmac.new(JWT_SECRET.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
+        if not hmac.compare_digest(want, b64url(sig)):
+            raise ValueError("signature")
+        claims = json.loads(b64url(body))
+        if int(claims.get("exp") or 0) < time.time() - 30:
+            raise ValueError("expired")
+        return {"id": str(claims["sub"]), "email": claims.get("email") or "", "name": claims.get("name") or "",
+                "role": claims.get("role") or "user"}
+    except (ValueError, KeyError, TypeError) as e:
+        raise PermissionError(f"Benutzerkennung von Open WebUI ungültig ({e})")
+
+
+def user_of(h) -> dict:
+    tok = h.headers.get("X-OpenWebUI-User-Jwt")
+    if JWT_SECRET:
+        if not tok:
+            raise PermissionError("Open WebUI schickt keine Benutzerkennung (ENABLE_FORWARD_USER_INFO_HEADERS).")
+        return verify_jwt(tok)
+    uid = h.headers.get("X-OpenWebUI-User-Id")
+    if not uid:
+        raise PermissionError("Open WebUI schickt keine Benutzerkennung (ENABLE_FORWARD_USER_INFO_HEADERS).")
+    return {"id": uid, "email": h.headers.get("X-OpenWebUI-User-Email") or "",
+            "name": urllib.parse.unquote(h.headers.get("X-OpenWebUI-User-Name") or ""),
+            "role": h.headers.get("X-OpenWebUI-User-Role") or "user"}
+
+
+# ---------------------------------------------------------------------------
+# HTTP
+# ---------------------------------------------------------------------------
+
+def hermes_get(path: str, key: str) -> tuple[int, bytes]:
+    u = urllib.parse.urlsplit(HERMES_URL)
+    conn = http.client.HTTPConnection(u.hostname, u.port or 80, timeout=15)
+    try:
+        conn.request("GET", u.path.rstrip("/") + path, headers={"Authorization": f"Bearer {key}"})
+        r = conn.getresponse()
+        return r.status, r.read()
+    finally:
+        conn.close()
+
+
+def alias(prefix: str, key: str) -> str:
+    """The model name the profile's API server advertises (it must be sent back as is)."""
+    if prefix in _alias_cache:
+        return _alias_cache[prefix]
+    try:
+        st, body = hermes_get(prefix + "/v1/models", key)
+        if st == 200:
+            data = json.loads(body).get("data") or []
+            if data:
+                _alias_cache[prefix] = data[0]["id"]
+                return data[0]["id"]
+    except (OSError, ValueError, KeyError):
+        pass
+    return "hermes-agent"
+
+
+def is_task(body: dict) -> bool:
+    """Open WebUI's side tasks (title, tags, follow-ups, queries) start with '### Task:'.
+    They go to the plain model, so they neither wait for the agent nor fill its memory."""
+    msgs = body.get("messages") or []
+    last = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
+    if not last:
+        return False
+    c = last.get("content")
+    if isinstance(c, list):
+        c = " ".join(p.get("text", "") for p in c if isinstance(p, dict))
+    return isinstance(c, str) and c.lstrip().startswith("### Task:")
+
+
+class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "formica-hermes-bridge"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _json(self, code: int, obj: dict) -> None:
+        b = json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b)))
+        self.end_headers()
+        self.wfile.write(b)
+
+    def _err(self, code: int, msg: str) -> None:
+        self._json(code, {"error": {"message": msg, "type": "hermes_bridge"}})
+
+    def _auth(self) -> bool:
+        got = (self.headers.get("Authorization") or "")[7:].strip()
+        return bool(KEY) and hmac.compare_digest(got.encode(), KEY.encode())
+
+    def do_GET(self):
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if path == "/health":
+            return self._json(200, {"ok": True})
+        if not self._auth():
+            return self._err(401, "invalid api key")
+        if path in ("/v1/models", "/models"):
+            return self._json(200, {"object": "list", "data": [
+                {"id": MODEL_NAME, "object": "model", "created": 0, "owned_by": "hermes"}]})
+        self._err(404, "not found")
+
+    def do_POST(self):
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if not self._auth():
+            return self._err(401, "invalid api key")
+        if path not in ("/v1/chat/completions", "/chat/completions"):
+            return self._err(404, "not found")
+        n = int(self.headers.get("Content-Length") or 0)
+        try:
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except ValueError:
+            return self._err(400, "invalid JSON")
+        if is_task(body) and LLM_URL and LLM_MODEL:
+            return self._forward(LLM_URL + "/chat/completions", LLM_KEY or "none", {**body, "model": LLM_MODEL})
+        try:
+            user = user_of(self)
+            prefix, key = profile_for(user)
+        except PermissionError as e:
+            return self._err(403, str(e))
+        except TimeoutError as e:
+            return self._err(503, str(e))
+        except Exception as e:  # noqa: BLE001 - shown in the chat
+            log(f"Profil: {e}")
+            return self._err(500, f"Hermes-Profil konnte nicht angelegt werden: {e}")
+        body["model"] = alias(prefix, key)
+        self._forward(HERMES_URL + prefix + "/v1/chat/completions", key, body)
+
+    def _forward(self, url: str, key: str, body: dict) -> None:
+        u = urllib.parse.urlsplit(url)
+        conn_cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
+        conn = conn_cls(u.hostname, u.port or (443 if u.scheme == "https" else 80), timeout=1800)
+        try:
+            try:
+                conn.request("POST", u.path, body=json.dumps(body).encode(),
+                             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json",
+                                      "Accept": self.headers.get("Accept") or "*/*"})
+                r = conn.getresponse()
+            except OSError as e:
+                return self._err(502, f"Hermes nicht erreichbar ({u.hostname}): {e}")
+            self.send_response(r.status)
+            for k, v in r.getheaders():
+                if k.lower() in ("content-type", "cache-control", "x-hermes-session-id"):
+                    self.send_header(k, v)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            try:
+                while True:
+                    chunk = r.read1(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
+                    self.wfile.flush()
+                self.wfile.write(b"0\r\n\r\n")
+            except (BrokenPipeError, ConnectionResetError):
+                self.close_connection = True
+        finally:
+            conn.close()
+
+
+# ---------------------------------------------------------------------------
+# init and list
+# ---------------------------------------------------------------------------
+
+def init() -> None:
+    """Before the gateway starts: API server on, the model from Formica, one gateway for
+    all profiles; the same model and tool policy for every user profile."""
+    HOME.mkdir(parents=True, exist_ok=True)
+    env_set(HOME / ".env", {"API_SERVER_ENABLED": "true", "API_SERVER_HOST": "0.0.0.0", "API_SERVER_PORT": "8642",
+                            "API_SERVER_KEY": HERMES_KEY, "SEARXNG_URL": SEARXNG or None})
+    yaml_update(HOME / "config.yaml", {**model_block(), "gateway.multiplex_profiles": True})
+    users = read_json(USERS, {})
+    for rec in users.values():
+        pdir = HOME / "profiles" / rec["profile"]
+        if pdir.is_dir():
+            yaml_update(pdir / "config.yaml", {**model_block(), **policy_block(pdir, rec.get("role") or "user")})
+            if SEARXNG:
+                env_set(pdir / ".env", {"SEARXNG_URL": SEARXNG})
+    STATE.mkdir(parents=True, exist_ok=True)
+    for p in [HOME / ".env", HOME / "config.yaml", STATE] + [HOME / "profiles" / r["profile"] for r in users.values()]:
+        if p.exists():
+            chown_tree(p) if p.is_dir() else (os.lchown(p, HERMES_UID, HERMES_UID) if os.geteuid() == 0 else None)
+    log(f"init: Modell {LLM_MODEL or '(unverändert)'}, {len(users)} Benutzerprofile")
+
+
+def main() -> None:
+    if "--init" in sys.argv:
+        return init()
+    if "--list" in sys.argv:
+        users = read_json(USERS, {})
+        print(json.dumps([{k: v for k, v in r.items() if k != "key"} | {"id": uid} for uid, r in users.items()]))
+        return
+    port = int(ENV("HB_PORT") or 8650)
+    srv = ThreadingHTTPServer(("0.0.0.0", port), Handler)
+    srv.daemon_threads = True
+    log(f"auf Port {port}, Hermes {HERMES_URL}, {'pro Benutzer ein Profil' if PER_USER else 'ein gemeinsames Profil'}")
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

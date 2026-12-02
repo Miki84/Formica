@@ -1,5 +1,13 @@
 # Änderungen
 
+## 0.4.3
+- Neue Lösung **Hermes Agent**: Formica stellt Hermes (offizielles Docker-Image) bereit oder verbindet einen vorhandenen Hermes. Im Chat erscheint er als eigenes Modell („Hermes“), das Modell dahinter kommt von MyrmidLM.
+- Ein Hermes-Profil je Benutzer: Die neue Hermes-Bridge erkennt den Benutzer an einer signierten Kennung von Open WebUI (JWT) und legt beim ersten Chat sein Profil an: eigenes Gedächtnis, eigene Skills und Sitzungen, eigener Schlüssel. Hermes bedient alle Profile aus einem Gateway (`/p/<profil>/v1`).
+- Terminal, Code-Ausführung und Dateizugriff nur für Admins (einstellbar), weil Hermes-Profile kein Dateisystem trennen
+- Nebenaufgaben von Open WebUI (Titel, Tags, Suchanfragen) gehen am Agenten vorbei direkt an MyrmidLM
+- Websuche des Agenten über das SearXNG von Formica, wenn die Websuche aktiv ist
+- Liste „Benutzerprofile anzeigen“ in der Lösung Hermes Agent
+
 ## 0.4.2
 - Bilder über MyrmidLM (ab 2.16.0) mit beiden Engines: stable-diffusion.cpp oder ComfyUI auf dem MyrmidLM-Host, Modelle wie Z-Image Turbo, FLUX.1 schnell und Qwen-Image
 - Neue Wahl „ComfyUI mit Workflow“: Open WebUI nutzt seine ComfyUI-Anbindung über den Master (`/comfy`), mit dem Standard-Workflow des Modells von MyrmidLM oder einem eigenen Workflow samt Knoten-Zuordnung

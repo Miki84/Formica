@@ -113,6 +113,8 @@ IMAGES = {
     "files": "formica-files:local",          # built from app/services/files
     "images": "ghcr.io/leejet/stable-diffusion.cpp:master-vulkan",
     "images-model": "curlimages/curl:latest",
+    "hermes": "nousresearch/hermes-agent:latest",
+    "hermes-bridge-slim": "python:3.12-slim",  # bridge without a local Hermes (mode connect)
 }
 IMAGES_CUDA = "ghcr.io/leejet/stable-diffusion.cpp:master-cuda"
 
@@ -130,6 +132,9 @@ MODULES = [
     ("files", "Dateien erzeugen", "Excel, Word, PDF und CSV aus dem Chat", True),
     ("images", "Bilder erzeugen (sd-server)", "Stable Diffusion über stable-diffusion.cpp", True),
     ("images-model", "Bildmodell laden", "Lädt das Bildmodell einmalig herunter", True),
+    ("hermes-init", "Hermes einrichten", "Schreibt Modell und API-Server in die Hermes-Konfiguration", True),
+    ("hermes", "Hermes Agent", "KI-Agent mit Werkzeugen, Gedächtnis und Skills (ein Profil je Benutzer)", True),
+    ("hermes-bridge", "Hermes-Bridge", "Verbindet Open WebUI mit Hermes, ordnet jedem Benutzer sein Profil zu", True),
 ]
 
 # Solutions (what the cockpit shows): a solution or a bundle of services.
@@ -145,6 +150,9 @@ CATALOG = [
      "desc": "Excel, Word, PDF und CSV direkt aus dem Chat", "services": ["files"]},
     {"id": "images", "label": "Bilder erzeugen", "icon": "image",
      "desc": "Bilder aus Text (Stable Diffusion), im Chat über das Bild-Symbol", "services": ["images-model", "images"]},
+    {"id": "hermes", "label": "Hermes Agent", "icon": "agent",
+     "desc": "KI-Agent (Nous Research) im Chat als eigenes Modell, mit eigenem Gedächtnis und Skills je Benutzer",
+     "services": ["hermes-init", "hermes", "hermes-bridge"]},
     {"id": "n8n", "label": "n8n", "icon": "flow",
      "desc": "Workflows und Automatisierung", "services": ["n8n"], "web": ("n8n", 5678),
      "routing": {"type": "port", "port": 5678, "sub": "n8n"}},
@@ -257,7 +265,8 @@ def load_config() -> dict:
         cfg = _merge(DEFAULTS, raw)
         sec = cfg.setdefault("secrets", {})
         changed = False
-        for k in ("pg_password", "qdrant_key", "webui_secret", "searxng_secret", "files_key"):
+        for k in ("pg_password", "qdrant_key", "webui_secret", "searxng_secret", "files_key",
+                  "hermes_key", "hermes_bridge_key", "hermes_jwt"):
             if not sec.get(k):
                 sec[k] = secrets.token_hex(24)  # hex: safe inside URLs
                 changed = True
@@ -331,6 +340,8 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 "files": {"keep_days": 7},
                 "images": {"mode": "backend", "api": "openai", "model": "sd15", "size": "", "url": "", "key": "",
                            "ext_model": "", "workflow": "", "nodes": "", "backend_info": {}},
+                "hermes": {"mode": "deploy", "users": "per_user", "model": "", "context": "", "name": "Hermes",
+                           "terminal": "admins", "url": "", "key": "", "mapping": "", "fallback": "deny"},
                 }.get(sid, {})
     settings.update(raw.get("settings") or {})
     return {"enabled": bool(cat.get("core") or raw.get("enabled")), "routing": routing, "settings": settings}
@@ -351,6 +362,8 @@ def enabled_services(cfg: dict) -> list[str]:
             if svc == "embeddings" and cfg["rag"]["embedding_source"] != "local":
                 continue
             if svc in ("images", "images-model") and solution_conf(cfg, "images")["settings"]["mode"] in ("external", "backend"):
+                continue
+            if svc in ("hermes", "hermes-init") and solution_conf(cfg, "hermes")["settings"]["mode"] == "connect":
                 continue
             out.append(svc)
     out += ["custom-" + c["id"] for c in custom_solutions(cfg) if c.get("enabled", True)]
@@ -447,6 +460,12 @@ def validate(cfg: dict) -> list[str]:
             errs.append(f"Ungültiger Port: {g[k]}")
     if not cfg["backend"]["url"]:
         errs.append("Bitte die Adresse des Modell-Backends (MyrmidLM-Master) angeben.")
+    hc = solution_conf(cfg, "hermes")
+    if hc["enabled"]:
+        if hc["settings"].get("mode") == "connect" and not hc["settings"].get("url"):
+            errs.append("Hermes Agent: bitte die Adresse des vorhandenen Hermes angeben.")
+        if hc["settings"].get("mode") != "connect" and not hermes_model(cfg):
+            errs.append("Hermes Agent: bitte das Modell aus MyrmidLM angeben, mit dem Hermes arbeitet.")
     r = cfg["rag"]
     if not (200 <= int(r["chunk_size"]) <= 8000):
         errs.append("Chunk-Größe zwischen 200 und 8000.")
@@ -565,6 +584,71 @@ def render_caddyfile(cfg: dict) -> str:
     return "# Erzeugt von Formica. Änderungen bitte in der Formica-Oberfläche.\n" + head + site
 
 
+def hermes_model(cfg: dict) -> str:
+    """The MyrmidLM model Hermes works with: its setting, else the chat's task model."""
+    hs = solution_conf(cfg, "hermes")["settings"]
+    return (hs.get("model") or cfg["chat"].get("task_model") or "").strip()
+
+
+def hermes_services(cfg: dict, active: list) -> dict:
+    """Hermes Agent (official image, one gateway for all profiles), its one-shot setup and
+    the bridge from Open WebUI (one profile per user)."""
+    s, b = cfg["secrets"], cfg["backend"]
+    hs = solution_conf(cfg, "hermes")["settings"]
+    deploy = hs.get("mode") != "connect"
+    bridge_dir = str(HOME / "app" / "services" / "hermes-bridge")
+    env = {"HB_MODE": "deploy" if deploy else "connect", "HB_KEY": s["hermes_bridge_key"],
+           "HB_JWT_SECRET": s["hermes_jwt"], "HB_MODEL_NAME": hs.get("name") or "Hermes",
+           "HB_USERS": hs.get("users") or "per_user", "HB_TERMINAL": hs.get("terminal") or "admins",
+           "HB_LLM_URL": b["url"], "HB_LLM_KEY": b["key"] or "none", "HB_LLM_MODEL": hermes_model(cfg),
+           "HB_CONTEXT": str(hs.get("context") or ""), "HERMES_HOME": "/opt/data", "PYTHONUNBUFFERED": "1"}
+    if "searxng" in active:
+        env["HB_SEARXNG"] = "http://searxng:8080"
+    out = {}
+    if deploy:
+        env.update({"HB_HERMES_URL": "http://hermes:8642", "HB_HERMES_KEY": s["hermes_key"]})
+        py = ["/opt/hermes/.venv/bin/python", "-I", "/bridge/bridge.py"]
+        out["hermes-init"] = {
+            "image": IMAGES["hermes"], "user": "0:0", "restart": "no", "entrypoint": py, "command": ["--init"],
+            "environment": env, "volumes": ["hermes_data:/opt/data", f"{bridge_dir}:/bridge:ro"],
+            "networks": ["formica"]}
+        out["hermes"] = {
+            "image": IMAGES["hermes"], "restart": "unless-stopped", "command": ["gateway", "run"],
+            "environment": {"SEARXNG_URL": env["HB_SEARXNG"]} if env.get("HB_SEARXNG") else {},
+            "depends_on": {"hermes-init": {"condition": "service_completed_successfully"}},
+            "volumes": ["hermes_data:/opt/data"], "networks": ["formica"]}
+        out["hermes-bridge"] = {
+            "image": IMAGES["hermes"], "user": "10000:10000", "restart": "unless-stopped", "entrypoint": py,
+            "command": [], "environment": env, "depends_on": ["hermes"],
+            "volumes": ["hermes_data:/opt/data", f"{bridge_dir}:/bridge:ro"], "networks": ["formica"]}
+    else:
+        mapping = {}
+        for line in (hs.get("mapping") or "").splitlines():
+            m = re.match(r"^\s*(\S+@\S+)\s*=\s*([a-z0-9][a-z0-9_-]*)\s*:\s*(\S+)\s*$", line)
+            if m:
+                mapping[m.group(1).lower()] = {"profile": m.group(2), "key": m.group(3)}
+        env.update({"HB_HERMES_URL": re.sub(r"/v1$", "", normalize_backend_url(hs.get("url") or "")),
+                    "HB_HERMES_KEY": hs.get("key") or "", "HB_MAPPING": json.dumps(mapping),
+                    "HB_FALLBACK": hs.get("fallback") or "deny"})
+        out["hermes-bridge"] = {
+            "image": IMAGES["hermes-bridge-slim"], "restart": "unless-stopped",
+            "entrypoint": ["python", "-I", "/bridge/bridge.py"], "command": [], "environment": env,
+            "volumes": ["hermes_data:/opt/data", f"{bridge_dir}:/bridge:ro"], "networks": ["formica"]}
+    return out
+
+
+def hermes_profiles(cfg: dict) -> dict:
+    """The user -> Hermes profile list from the bridge (deploy mode)."""
+    code, out = run(compose_cmd("exec", "-T", "hermes-bridge", "/opt/hermes/.venv/bin/python", "-I",
+                                "/bridge/bridge.py", "--list"), timeout=30)
+    if code:
+        return {"error": (out or "Hermes-Bridge läuft nicht").strip()[-300:], "profiles": []}
+    try:
+        return {"profiles": json.loads(out.strip().splitlines()[-1])}
+    except (ValueError, IndexError):
+        return {"error": out[-300:], "profiles": []}
+
+
 def render_compose(cfg: dict) -> dict:
     g, b, r, u, s = cfg["general"], cfg["backend"], cfg["rag"], cfg["users"], cfg["secrets"]
     c = cfg["chat"]
@@ -621,6 +705,14 @@ def render_compose(cfg: dict) -> dict:
     }
     if c["task_model"]:
         webui_env["TASK_MODEL_EXTERNAL"] = c["task_model"]
+    if "hermes-bridge" in active:
+        # Hermes as a second connection; every request carries the user, signed (JWT)
+        webui_env.pop("OPENAI_API_BASE_URL")
+        webui_env.pop("OPENAI_API_KEY")
+        webui_env.update({"OPENAI_API_BASE_URLS": f"{b['url']};http://hermes-bridge:8650/v1",
+                          "OPENAI_API_KEYS": f"{b['key'] or 'none'};{s['hermes_bridge_key']}",
+                          "ENABLE_FORWARD_USER_INFO_HEADERS": "true",
+                          "FORWARD_USER_INFO_HEADER_JWT_SECRET": s["hermes_jwt"]})
     if "searxng" in active:
         webui_env.update({"ENABLE_WEB_SEARCH": "true", "WEB_SEARCH_ENGINE": "searxng",
                           "SEARXNG_QUERY_URL": "http://searxng:8080/search?q=<query>",
@@ -801,6 +893,8 @@ def render_compose(cfg: dict) -> dict:
             svc["deploy"] = {"resources": {"reservations": {"devices": [
                 {"driver": "nvidia", "count": "all", "capabilities": ["gpu"]}]}}}
         services["images"] = svc
+    if "hermes-bridge" in active:
+        services.update(hermes_services(cfg, active))
     custom_vols = []
     for cs in custom_solutions(cfg):
         if not cs.get("enabled", True):
@@ -829,7 +923,7 @@ def render_compose(cfg: dict) -> dict:
         "services": services,
         "volumes": {v: {} for v in ("caddy_data", "caddy_config", "openwebui_data", "postgres_data",
                                     "qdrant_data", "embeddings_models", "whisper_models", "n8n_data",
-                                    "files_data", "images_models",
+                                    "files_data", "images_models", "hermes_data",
                                     *custom_vols)},
         "networks": {"formica": {}},
     }
@@ -1042,7 +1136,7 @@ def solutions_status(cfg: dict) -> list[dict]:
     def overall(names, enabled):
         if not enabled:
             return "available"
-        states = [svc.get(n, {}).get("state", "fehlt") for n in names if not n.endswith("-model")]
+        states = [svc.get(n, {}).get("state", "fehlt") for n in names if not n.endswith(("-model", "-init"))]
         if not states:  # nothing of its own runs here (e.g. images on MyrmidLM or an external service)
             return "running"
         if all(x == "running" for x in states):
@@ -1642,6 +1736,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"solutions": solutions_status(cfg), "whisper_models": WHISPER_MODELS,
                                     "image_models": {k: v["label"] for k, v in IMAGE_MODELS.items()},
                                     "job": JOB.state()})
+        if path == "/api/hermes/profiles":
+            return self._json(200, hermes_profiles(load_config()))
         if path == "/api/events":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             return self._json(200, {"events": read_events(int(q.get("limit", ["200"])[0]), q.get("q", [""])[0],
@@ -1818,6 +1914,31 @@ class Handler(BaseHTTPRequestHandler):
                     ds = data["settings"]
                     if sid == "whisper" and ds.get("model"):
                         st["model"] = str(ds["model"]).strip()
+                    if sid == "hermes":
+                        if ds.get("mode") in ("deploy", "connect"):
+                            st["mode"] = ds["mode"]
+                        if ds.get("users") in ("per_user", "shared"):
+                            st["users"] = ds["users"]
+                        if ds.get("terminal") in ("admins", "all", "none"):
+                            st["terminal"] = ds["terminal"]
+                        if ds.get("fallback") in ("deny", "shared"):
+                            st["fallback"] = ds["fallback"]
+                        for k in ("model", "name", "url", "mapping"):
+                            if k in ds:
+                                st[k] = str(ds[k]).strip()
+                        if "context" in ds:
+                            v = str(ds["context"]).strip()
+                            if v and not v.isdigit():
+                                return self._json(400, {"error": "Kontextlänge als Zahl, z. B. 65536"})
+                            st["context"] = v
+                        if ds.get("key"):
+                            st["key"] = str(ds["key"]).strip()
+                        if st.get("url"):
+                            st["url"] = normalize_backend_url(st["url"])
+                        bad = [ln for ln in (st.get("mapping") or "").splitlines() if ln.strip() and not
+                               re.match(r"^\s*\S+@\S+\s*=\s*[a-z0-9][a-z0-9_-]*\s*:\s*\S+\s*$", ln)]
+                        if bad:
+                            return self._json(400, {"error": f"Zuordnung: „{bad[0].strip()}“ – Format: name@firma.de = profil:key"})
                     if sid == "files" and ds.get("keep_days") is not None:
                         st["keep_days"] = max(1, min(365, float(ds["keep_days"])))
                     if sid == "images":
