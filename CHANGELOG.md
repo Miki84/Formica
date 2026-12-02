@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.5.2
+- **Let's Encrypt über DNS** (DNS-01) mit Hetzner (neue Cloud-API der Hetzner Console): öffentliche Zertifikate auch für Server, die aus dem Internet nicht erreichbar sind; keine offenen Ports nötig. Formica baut dafür einmalig ein eigenes Caddy-Image mit dem Hetzner-Modul.
+- Prüfung des TXT-Eintrags über öffentliche Resolver, damit ein internes DNS (Split-Brain) nicht stört
+- Die Datei-Ansicht blendet jetzt auch DNS-Token, Entra-Geheimnisse und Schlüssel der Lösungen aus
+
 ## 0.5.1
 - **Anmeldung der Benutzer in Open WebUI mit Microsoft Entra ID** (Einstellungen → Benutzer): mit der App der Formica-Verwaltung oder einer eigenen. Konten entstehen bei der ersten Anmeldung, vorhandene mit gleicher E-Mail werden übernommen.
 - Optionen: nur Microsoft-Anmeldung, Zugriff nur mit App-Rolle `user`/`admin` (`admin` wird Open-WebUI-Admin), Entra-Gruppen als Open-WebUI-Gruppen, erlaubte E-Mail-Domänen

@@ -103,6 +103,7 @@ def read_events(limit: int = 200, q: str = "", level: str = "") -> list[dict]:
 
 IMAGES = {
     "caddy": "caddy:2",
+    "caddy-dns": "formica-caddy-dns:local",  # built from app/services/caddy-dns (Hetzner DNS for Let's Encrypt)
     "open-webui": "ghcr.io/open-webui/open-webui:v0.12.4",
     "postgres": "postgres:17",
     "qdrant": "qdrant/qdrant:latest",
@@ -194,6 +195,9 @@ DEFAULTS = {
         "http_port": 80,
         "https_port": 443,
         "acme_email": "",
+        "acme_challenge": "http",  # http (ports 80/443 open to the internet) | dns (no open port, DNS API)
+        "dns_provider": "hetzner",
+        "dns_token": "",           # API token of the DNS provider (Hetzner Console, read/write)
         "trusted_proxies": "",   # access=proxy: IPs of the company proxy
         "admin_route": "none",   # Formica's own interface through Caddy (HTTPS): none | port | subdomain
         "admin_port": 8443,
@@ -334,6 +338,9 @@ def save_config(cfg: dict) -> None:
 def public_config(cfg: dict) -> dict:
     """What the browser may see: no secrets, the backend key masked."""
     out = {k: v for k, v in cfg.items() if k not in ("secrets", "admin", "admins")}
+    out["general"] = dict(cfg["general"])
+    out["general"]["dns_token_set"] = bool(out["general"].get("dns_token"))
+    out["general"]["dns_token"] = ""
     out["backend"] = dict(cfg["backend"])
     key = out["backend"].get("key", "")
     out["backend"]["key"] = ""
@@ -517,6 +524,11 @@ def validate(cfg: dict) -> list[str]:
         errs.append("Unbekannte Zugriffsart.")
     if not g["host"]:
         errs.append("Bitte Hostname oder IP-Adresse eintragen, unter der Formica erreichbar ist.")
+    if g["access"] == "acme" and g.get("acme_challenge") == "dns":
+        if g.get("dns_provider") not in ("hetzner",):
+            errs.append("Let's Encrypt über DNS: unbekannter DNS-Anbieter.")
+        if not g.get("dns_token"):
+            errs.append("Let's Encrypt über DNS: bitte das API-Token des DNS-Anbieters eintragen.")
     if g["access"] == "acme" and re.match(r"^\d+\.\d+\.\d+\.\d+$", g["host"] or ""):
         errs.append("Let's Encrypt braucht einen öffentlichen DNS-Namen, keine IP-Adresse.")
     if g["access"] == "proxy" and not g["trusted_proxies"].strip():
@@ -662,13 +674,18 @@ def render_caddyfile(cfg: dict) -> str:
         glob.append(f"servers {{\n\t\ttrusted_proxies static {ips}\n\t\tclient_ip_headers X-Forwarded-For\n\t}}")
     if g["access"] == "acme" and g["acme_email"]:
         glob.append(f"email {g['acme_email']}")
+    dns = g["access"] == "acme" and g.get("acme_challenge") == "dns"
+    # DNS-01: Caddy writes the TXT record through the provider's API; public resolvers for the
+    # check, because an internal DNS (split-brain) would not show the record
+    tls_dns = (f"\ttls {{\n\t\tdns {g.get('dns_provider') or 'hetzner'} {{env.FORMICA_DNS_TOKEN}}\n"
+               f"\t\tpropagation_delay 30s\n\t\tresolvers 1.1.1.1 9.9.9.9\n\t}}\n") if dns else ""
     head = "{\n" + "".join(f"\t{x}\n" for x in glob) + "}\n\n"
     if g["access"] in ("http", "proxy"):
         site = f":80 {{\n\t{upstream}\n}}\n"
     elif g["access"] == "internal":
         site = f"{g['host']} {{\n\ttls internal\n\t{upstream}\n}}\n"
     else:
-        site = f"{g['host']} {{\n\t{upstream}\n}}\n"
+        site = f"{g['host']} {{\n{tls_dns}\t{upstream}\n}}\n"
     for rt in web_routes(cfg):
         up = f"reverse_proxy {rt['upstream']}"
         if rt["type"] == "port":
@@ -677,7 +694,7 @@ def render_caddyfile(cfg: dict) -> str:
         else:
             name = f"{rt['sub']}.{g['host']}"
             addr = f"http://{name}" if g["access"] in ("http", "proxy") else name
-        tls = "\ttls internal\n" if g["access"] == "internal" else ""
+        tls = "\ttls internal\n" if g["access"] == "internal" else tls_dns
         site += f"\n# {rt['label']}\n{addr} {{\n{tls}\t{up}\n}}\n"
     return "# Erzeugt von Formica. Änderungen bitte in der Formica-Oberfläche.\n" + head + site
 
@@ -949,7 +966,7 @@ def render_compose(cfg: dict) -> dict:
 
     services = {
         "caddy": {
-            "image": IMAGES["caddy"],
+            "image": IMAGES["caddy"],  # with DNS-01: own build, see below
             "restart": "unless-stopped",
             "ports": caddy_ports,
             "volumes": ["./caddy/Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data", "caddy_config:/config"],
@@ -1070,6 +1087,10 @@ def render_compose(cfg: dict) -> dict:
             svc["deploy"] = {"resources": {"reservations": {"devices": [
                 {"driver": "nvidia", "count": "all", "capabilities": ["gpu"]}]}}}
         services["images"] = svc
+    if g["access"] == "acme" and g.get("acme_challenge") == "dns":
+        services["caddy"].update(image=IMAGES["caddy-dns"],
+                                 build={"context": str(HOME / "app" / "services" / "caddy-dns")},
+                                 environment={"FORMICA_DNS_TOKEN": g.get("dns_token") or ""})
     if "hermes-bridge" in active:
         services.update(hermes_services(cfg, active))
     if "hindsight" in active:
@@ -2241,6 +2262,7 @@ def update_from_form(cfg: dict, data: dict) -> dict:
             else:
                 v = str(v).strip()
             if (section, k) in (("backend", "key"), ("rag", "embedding_key"), ("sso", "client_secret"),
+                                ("general", "dns_token"),
                                 ("users", "sso_client_secret"),
                                 ("backup", "password"), ("backup", "secret")) and v == "":
                 continue  # empty field: keep the stored key
@@ -2409,10 +2431,14 @@ class Handler(BaseHTTPRequestHandler):
             caddy = (STACK / "caddy" / "Caddyfile")
             txt = comp.read_text() if comp.exists() else ""
             cfg = load_config()
-            for v in cfg["secrets"].values():  # never show passwords in the browser
-                txt = txt.replace(v, "•••")
-            if cfg["backend"]["key"]:
-                txt = txt.replace(cfg["backend"]["key"], "•••")
+            hidden = list(cfg["secrets"].values()) + [cfg["backend"]["key"], cfg["general"].get("dns_token"),
+                                                      cfg["sso"].get("client_secret"), cfg["users"].get("sso_client_secret"),
+                                                      cfg["rag"].get("embedding_key")]
+            for sc in (cfg.get("solutions") or {}).values():
+                hidden.append(((sc or {}).get("settings") or {}).get("key"))
+            for v in hidden:  # never show passwords in the browser
+                if v and len(str(v)) >= 4:
+                    txt = txt.replace(str(v), "•••")
             return self._json(200, {"compose": txt, "caddyfile": caddy.read_text() if caddy.exists() else ""})
         if path == "/api/root-cert":
             pem = caddy_root_cert()

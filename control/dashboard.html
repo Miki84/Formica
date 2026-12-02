@@ -427,6 +427,13 @@
         <div class="row"><label class="lbl" for="general.http_port">HTTP-Port</label><div><input type="number" id="general.http_port"></div></div>
         <div class="row acc-https"><label class="lbl" for="general.https_port">HTTPS-Port</label><div><input type="number" id="general.https_port"></div></div>
         <div class="row acc-acme"><label class="lbl" for="general.acme_email">E-Mail für Let's Encrypt</label><div><input type="email" id="general.acme_email"></div></div>
+        <div class="row acc-acme"><label class="lbl" for="general.acme_challenge">Nachweis gegenüber Let's Encrypt</label>
+          <div><select id="general.acme_challenge" onchange="accessVisibility()" style="max-width:360px"><option value="http">über Port 80 (aus dem Internet erreichbar)</option><option value="dns">über DNS (kein offener Port, Server darf intern sein)</option></select>
+            <div class="hint">Beim DNS-Nachweis legt Formica kurz einen TXT-Eintrag beim DNS-Anbieter an. Der Hostname oben muss in dieser DNS-Zone liegen; er darf intern auf eine private IP zeigen.</div></div></div>
+        <div class="row acc-dns"><label class="lbl" for="general.dns_provider">DNS-Anbieter</label>
+          <div><select id="general.dns_provider" style="max-width:200px"><option value="hetzner">Hetzner (Hetzner Console)</option></select>
+            <input type="password" id="general.dns_token" autocomplete="new-password" placeholder="API-Token">
+            <div class="hint">Hetzner Console → Projekt mit der DNS-Zone → Sicherheit → API-Tokens → Token mit Lesen &amp; Schreiben. Tokens aus der alten DNS Console (dns.hetzner.com) gehen nicht mehr.</div></div></div>
         <div class="row acc-proxy"><label class="lbl" for="general.trusted_proxies">IP des Reverse Proxys</label>
           <div><input type="text" id="general.trusted_proxies" placeholder="z. B. 10.10.1.5"><div class="hint">Nur Anfragen von dieser Adresse werden als weitergeleitet anerkannt. Mehrere mit Komma.</div></div></div>
         <div class="row acc-internal"><span class="lbl">Stammzertifikat</span>
@@ -701,6 +708,9 @@ async function loadConfig() {
   embedVisibility();
   for (const k of ["password", "secret"]) { $("backup." + k).value = ""; $("backup." + k).placeholder = CFG.backup[k + "_set"] ? "gespeichert – leer lassen, um es zu behalten" : ""; }
   bkVis();
+  $("general.dns_token").value = "";
+  $("general.dns_token").placeholder = CFG.general.dns_token_set ? "Token gespeichert" : "API-Token";
+  accessVisibility();
   $("users.sso_client_secret").value = "";
   $("users.sso_client_secret").placeholder = CFG.users.sso_client_secret_set ? "Geheimnis gespeichert" : "Geheimer Clientschlüssel";
   $("usso-redirect").textContent = r.webui_url.replace(/\/$/, "") + "/oauth/microsoft/login/callback";
@@ -792,6 +802,7 @@ function accessVisibility() {
   const a = document.querySelector("input[name=access]:checked")?.value || "http";
   document.querySelectorAll(".acc-https").forEach(e => e.classList.toggle("hidden", !(a === "internal" || a === "acme")));
   document.querySelectorAll(".acc-acme").forEach(e => e.classList.toggle("hidden", a !== "acme"));
+  document.querySelectorAll(".acc-dns").forEach(e => e.classList.toggle("hidden", a !== "acme" || $("general.acme_challenge").value !== "dns"));
   document.querySelectorAll(".acc-proxy").forEach(e => e.classList.toggle("hidden", a !== "proxy"));
   document.querySelectorAll(".acc-internal").forEach(e => e.classList.toggle("hidden", a !== "internal"));
 }
