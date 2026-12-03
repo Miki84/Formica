@@ -195,6 +195,7 @@ DEFAULTS = {
         "http_port": 80,
         "https_port": 443,
         "acme_email": "",
+        "sub_domain": "",          # subdomains below this domain (e.g. cpbau.de for *.cpbau.de); empty = below the host
         "acme_challenge": "http",  # http (ports 80/443 open to the internet) | dns (no open port, DNS API)
         "dns_provider": "hetzner",
         "dns_token": "",           # API token of the DNS provider (Hetzner Console, read/write)
@@ -463,13 +464,19 @@ def web_routes(cfg: dict) -> list[dict]:
     return routes
 
 
+def sub_host(cfg: dict, sub: str) -> str:
+    """Full name of a subdomain route: below the setting "Subdomains unter", else below the host."""
+    g = cfg["general"]
+    return f"{sub}.{(g.get('sub_domain') or g['host']).strip('.')}"
+
+
 def route_url(cfg: dict, r: dict) -> str:
     g = cfg["general"]
-    https = g["access"] in ("internal", "acme", "proxy")
+    https = g["access"] in ("internal", "acme", "cert", "proxy")
     scheme = "https" if https else "http"
     if r.get("type") == "subdomain":
-        return f"{scheme}://{r.get('sub')}.{g['host']}"
-    return f"{'https' if g['access'] in ('internal', 'acme') else 'http'}://{g['host']}:{int(r.get('port') or 0)}"
+        return f"{scheme}://{sub_host(cfg, r.get('sub'))}"
+    return f"{'https' if g['access'] in ('internal', 'acme', 'cert') else 'http'}://{g['host']}:{int(r.get('port') or 0)}"
 
 
 def backend_image_info(cfg: dict) -> dict:
@@ -520,7 +527,17 @@ def test_embeddings(cfg: dict) -> dict:
 def validate(cfg: dict) -> list[str]:
     errs = []
     g = cfg["general"]
-    if g["access"] not in ("http", "internal", "acme", "proxy"):
+    if g["access"] == "cert":
+        ci = cert_info()
+        if not ci:
+            errs.append("Eigenes Zertifikat: bitte zuerst Zertifikat und Schlüssel hochladen.")
+        else:
+            for name in [g["host"]] + [sub_host(cfg, rt["sub"]) for rt in web_routes(cfg) if rt["type"] == "subdomain"]:
+                if name and not cert_covers(ci, name):
+                    errs.append(f"Eigenes Zertifikat: gilt nicht für {name} (enthält {', '.join(ci['names'])})."
+                                + (" Tipp: „Subdomains unter“ auf die Domäne des Wildcards setzen."
+                                   if name != g["host"] else ""))
+    if g["access"] not in ("http", "internal", "acme", "proxy", "cert"):
         errs.append("Unbekannte Zugriffsart.")
     if not g["host"]:
         errs.append("Bitte Hostname oder IP-Adresse eintragen, unter der Formica erreichbar ist.")
@@ -586,7 +603,7 @@ def validate(cfg: dict) -> list[str]:
     if r["embedding_source"] == "custom" and not r["embedding_url"]:
         errs.append("Bitte die Adresse des Embedding-Dienstes eintragen.")
     used_ports = {int(g["http_port"]), 8095}
-    if g["access"] in ("internal", "acme"):
+    if g["access"] in ("internal", "acme", "cert"):
         used_ports.add(int(g["https_port"]))
     for rt in web_routes(cfg):
         if rt["type"] == "port":
@@ -651,13 +668,89 @@ def to_yaml(obj, indent: int = 0) -> str:
 def webui_url(cfg: dict) -> str:
     g = cfg["general"]
     host = g["host"] or "localhost"
-    if g["access"] in ("internal", "acme"):
+    if g["access"] in ("internal", "acme", "cert"):
         port = int(g["https_port"])
         return f"https://{host}" + ("" if port == 443 else f":{port}")
     if g["access"] == "proxy":
         return f"https://{host}"  # TLS is done by the proxy in front
     port = int(g["http_port"])
     return f"http://{host}" + ("" if port == 80 else f":{port}")
+
+
+CERT_DIR = STACK / "caddy" / "certs"  # own certificate (PEM), mounted into Caddy as /certs
+
+
+def cert_info() -> dict | None:
+    """Names, expiry and issuer of the uploaded certificate (openssl), or None."""
+    crt = CERT_DIR / "cert.pem"
+    if not crt.exists() or not (CERT_DIR / "key.pem").exists():
+        return None
+    try:
+        r = subprocess.run(["openssl", "x509", "-in", str(crt), "-noout", "-enddate", "-subject", "-issuer",
+                            "-ext", "subjectAltName", "-nameopt", "RFC2253"], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if r.returncode:
+        return None
+    out = r.stdout
+    names = re.findall(r"DNS:([^,\s]+)", out)
+    cn = re.search(r"^subject=.*?CN=([^,\n]+)", out, re.M)
+    if not names and cn:
+        names = [cn.group(1)]
+    end = re.search(r"notAfter=(.+)", out)
+    exp = 0
+    if end:
+        try:
+            exp = int(time.mktime(time.strptime(end.group(1).strip().replace(" GMT", ""), "%b %d %H:%M:%S %Y")))
+        except ValueError:
+            pass
+    issuer = re.search(r"^issuer=.*?CN=([^,\n]+)", out, re.M)
+    return {"names": names, "expires": exp, "issuer": issuer.group(1) if issuer else "",
+            "days": int((exp - time.time()) / 86400) if exp else None}
+
+
+def cert_covers(ci: dict, host: str) -> bool:
+    host = host.lower()
+    for n in ci["names"]:
+        n = n.lower()
+        if n == host or (n.startswith("*.") and host.count(".") == n.count(".") and host.endswith(n[1:])):
+            return True
+    return False
+
+
+def install_cert(cert_pem: bytes, key_pem: bytes) -> dict:
+    """Checks a certificate (with its chain) and its key and stores them for Caddy.
+    A .pfx/.p12 is converted first (see /api/cert)."""
+    tmp = CERT_DIR.with_name("certs.new")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    (tmp / "cert.pem").write_bytes(cert_pem)
+    (tmp / "key.pem").write_bytes(key_pem)
+    os.chmod(tmp / "key.pem", 0o600)
+
+    def pub(args: list) -> str:
+        r = subprocess.run(["openssl", *args, "-pubout"], capture_output=True, text=True, timeout=10)
+        if r.returncode:
+            raise ValueError(r.stderr.strip().splitlines()[-1] if r.stderr.strip() else "openssl")
+        return r.stdout
+
+    try:
+        c = subprocess.run(["openssl", "x509", "-in", str(tmp / "cert.pem"), "-noout", "-pubkey"],
+                           capture_output=True, text=True, timeout=10)
+        if c.returncode:
+            raise ValueError("Das Zertifikat ist kein PEM-Zertifikat.")
+        k = pub(["pkey", "-in", str(tmp / "key.pem")])
+    except ValueError as e:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise ValueError(f"Schlüssel nicht lesbar (verschlüsselt oder kein PEM?): {e}") if "PEM-Zertifikat" not in str(e) else e
+    if c.stdout.strip() != k.strip():
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise ValueError("Schlüssel und Zertifikat passen nicht zusammen.")
+    shutil.rmtree(CERT_DIR, ignore_errors=True)
+    tmp.rename(CERT_DIR)
+    os.chmod(CERT_DIR, 0o755)
+    os.chmod(CERT_DIR / "key.pem", 0o644)  # Caddy runs as root in its container; the stack dir is root-only
+    return cert_info() or {}
 
 
 def render_caddyfile(cfg: dict) -> str:
@@ -674,6 +767,8 @@ def render_caddyfile(cfg: dict) -> str:
         glob.append(f"servers {{\n\t\ttrusted_proxies static {ips}\n\t\tclient_ip_headers X-Forwarded-For\n\t}}")
     if g["access"] == "acme" and g["acme_email"]:
         glob.append(f"email {g['acme_email']}")
+    if g["access"] == "cert":
+        glob.append("auto_https disable_certs")  # own certificate: never ask a CA, keep the HTTPS redirect
     dns = g["access"] == "acme" and g.get("acme_challenge") == "dns"
     # DNS-01: Caddy writes the TXT record through the provider's API; public resolvers for the
     # check, because an internal DNS (split-brain) would not show the record
@@ -684,6 +779,8 @@ def render_caddyfile(cfg: dict) -> str:
         site = f":80 {{\n\t{upstream}\n}}\n"
     elif g["access"] == "internal":
         site = f"{g['host']} {{\n\ttls internal\n\t{upstream}\n}}\n"
+    elif g["access"] == "cert":
+        site = f"{g['host']} {{\n\ttls /certs/cert.pem /certs/key.pem\n\t{upstream}\n}}\n"
     else:
         site = f"{g['host']} {{\n{tls_dns}\t{upstream}\n}}\n"
     for rt in web_routes(cfg):
@@ -692,9 +789,10 @@ def render_caddyfile(cfg: dict) -> str:
             p = int(rt["port"])
             addr = f":{p}" if g["access"] in ("http", "proxy") else f"{g['host']}:{p}"
         else:
-            name = f"{rt['sub']}.{g['host']}"
+            name = sub_host(cfg, rt["sub"])
             addr = f"http://{name}" if g["access"] in ("http", "proxy") else name
-        tls = "\ttls internal\n" if g["access"] == "internal" else tls_dns
+        tls = "\ttls internal\n" if g["access"] == "internal" else \
+            "\ttls /certs/cert.pem /certs/key.pem\n" if g["access"] == "cert" else tls_dns
         site += f"\n# {rt['label']}\n{addr} {{\n{tls}\t{up}\n}}\n"
     return "# Erzeugt von Formica. Änderungen bitte in der Formica-Oberfläche.\n" + head + site
 
@@ -830,7 +928,7 @@ def user_sso(cfg: dict) -> dict:
 def render_compose(cfg: dict) -> dict:
     g, b, r, u, s = cfg["general"], cfg["backend"], cfg["rag"], cfg["users"], cfg["secrets"]
     c = cfg["chat"]
-    https = g["access"] in ("internal", "acme")
+    https = g["access"] in ("internal", "acme", "cert")
 
     caddy_ports = [f"{int(g['http_port'])}:80"]
     if https:
@@ -969,7 +1067,8 @@ def render_compose(cfg: dict) -> dict:
             "image": IMAGES["caddy"],  # with DNS-01: own build, see below
             "restart": "unless-stopped",
             "ports": caddy_ports,
-            "volumes": ["./caddy/Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data", "caddy_config:/config"],
+            "volumes": ["./caddy/Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data", "caddy_config:/config"]
+            + (["./caddy/certs:/certs:ro"] if g["access"] == "cert" else []),
             "extra_hosts": ["host.docker.internal:host-gateway"],  # Formica-Verwaltung through Caddy
             "depends_on": ["open-webui"],
             "networks": ["formica"],
@@ -2380,6 +2479,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"solutions": solutions_status(cfg), "whisper_models": WHISPER_MODELS,
                                     "image_models": {k: v["label"] for k, v in IMAGE_MODELS.items()},
                                     "job": JOB.state()})
+        if path == "/api/cert":
+            return self._json(200, {"cert": cert_info()})
         if path == "/api/backups":
             cfg = load_config()
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
@@ -2401,6 +2502,7 @@ class Handler(BaseHTTPRequestHandler):
                                     "host": snap.get("host", {}), "gpu_hist": snap.get("gpu_hist", []),
                                     "gpu": snap.get("gpu"), "update": check_update(),
                                     "security": {"password": not needs_setup(cfg), "totp": False, "admins": len(cfg.get("admins") or []),
+                                                 "cert": cert_info() if cfg["general"]["access"] == "cert" else None,
                                                  "sso": bool(cfg["sso"]["enabled"]),
                                                  "access": cfg["general"]["access"], "url": webui_url(cfg)},
                                     "backup": {"last": (cfg.get("backup_state") or {}).get("last"),
@@ -2602,6 +2704,33 @@ class Handler(BaseHTTPRequestHandler):
             ok, out = self_update()
             event("Formica-Update gestartet" if ok else f"Formica-Update fehlgeschlagen: {out}", "info" if ok else "error")
             return self._json(200 if ok else 500, {"ok": ok, "error": None if ok else out})
+        if path == "/api/cert":
+            try:
+                crt = base64.b64decode(data.get("cert") or "")
+                key = base64.b64decode(data.get("key") or "")
+                if data.get("pfx"):  # .pfx/.p12 (Windows export): split with openssl
+                    pfx = base64.b64decode(data["pfx"])
+                    env = {**os.environ, "FORMICA_PFX_PW": str(data.get("password") or "")}
+                    out = []
+                    for args in (["-clcerts", "-nokeys"], ["-cacerts", "-nokeys"], ["-nocerts", "-nodes"]):
+                        r = subprocess.run(["openssl", "pkcs12", "-passin", "env:FORMICA_PFX_PW", *args],
+                                           input=pfx, capture_output=True, env=env, timeout=20)
+                        if r.returncode:  # OpenSSL 3 and old (RC2) PFX files from Windows
+                            r = subprocess.run(["openssl", "pkcs12", "-legacy", "-passin", "env:FORMICA_PFX_PW", *args],
+                                               input=pfx, capture_output=True, env=env, timeout=20)
+                        if r.returncode:
+                            raise ValueError("PFX nicht lesbar: falsches Passwort?")
+                        out.append(r.stdout)
+                    crt, key = out[0] + out[1], out[2]
+                if not crt or not key:
+                    raise ValueError("Bitte Zertifikat und Schlüssel (oder eine PFX-Datei) wählen.")
+                info = install_cert(crt, key)
+            except ValueError as e:
+                return self._json(400, {"error": str(e)})
+            event(f"Eigenes Zertifikat hochgeladen ({', '.join(info.get('names', []))}, "
+                  f"gültig bis {time.strftime('%d.%m.%Y', time.localtime(info.get('expires') or 0))}) von {sess['user']}",
+                  source="sicherheit")
+            return self._json(200, {"ok": True, "cert": info})
         if path == "/api/backup/run":
             if not JOB.start("Sicherung", [backup_job("manuell")]):
                 return self._json(409, {"error": "Es läuft bereits ein Vorgang."})

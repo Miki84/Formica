@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.5.3
+- **Eigenes Zertifikat hochladen** (neue Zugriffsart „HTTPS mit eigenem Zertifikat“): PFX/P12 mit Passwort (auch ältere Windows-Exporte) oder PEM-Zertifikat mit Kette plus Schlüssel. Formica prüft, ob Schlüssel und Zertifikat zusammenpassen und ob es für den Hostnamen und alle Subdomains gilt, und zeigt das Ablaufdatum in der Übersicht (gelb unter 30, rot unter 14 Tagen).
+- Neue Einstellung **„Subdomains unter“**: Subdomains der Lösungen unter einer anderen Domäne als dem Hostnamen, z. B. ki.cpbau.de mit n8n.cpbau.de, passend zu einem Wildcard-Zertifikat *.cpbau.de
+
 ## 0.5.2
 - **Let's Encrypt über DNS** (DNS-01) mit Hetzner (neue Cloud-API der Hetzner Console): öffentliche Zertifikate auch für Server, die aus dem Internet nicht erreichbar sind; keine offenen Ports nötig. Formica baut dafür einmalig ein eigenes Caddy-Image mit dem Hetzner-Modul.
 - Prüfung des TXT-Eintrags über öffentliche Resolver, damit ein internes DNS (Split-Brain) nicht stört

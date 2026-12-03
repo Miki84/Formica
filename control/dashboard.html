@@ -421,11 +421,27 @@
               <div><b>HTTPS mit eigener Zertifizierungsstelle</b><div class="hint">Caddy stellt das Zertifikat selbst aus. Das Stammzertifikat einmal auf den Clients verteilen (z. B. per GPO).</div></div></label>
             <label class="choice"><input type="radio" name="access" value="acme">
               <div><b>HTTPS mit Let's Encrypt</b><div class="hint">Braucht einen öffentlichen DNS-Namen und Port 80/443 aus dem Internet erreichbar.</div></div></label>
+            <label class="choice"><input type="radio" name="access" value="cert">
+              <div><b>HTTPS mit eigenem Zertifikat</b><div class="hint">Ein vorhandenes Zertifikat hochladen, z. B. das Wildcard-Zertifikat der Firma (*.cpbau.de). Gilt dann auch für die Subdomains.</div></div></label>
             <label class="choice"><input type="radio" name="access" value="proxy">
               <div><b>Hinter vorhandenem Reverse Proxy</b><div class="hint">Der Proxy der Firma macht HTTPS und leitet per HTTP an diesen Server weiter.</div></div></label>
           </div></div>
         <div class="row"><label class="lbl" for="general.http_port">HTTP-Port</label><div><input type="number" id="general.http_port"></div></div>
         <div class="row acc-https"><label class="lbl" for="general.https_port">HTTPS-Port</label><div><input type="number" id="general.https_port"></div></div>
+        <div class="row"><label class="lbl" for="general.sub_domain">Subdomains unter</label>
+          <div><input type="text" id="general.sub_domain" placeholder="leer = unter dem Hostnamen" style="max-width:260px">
+            <div class="hint">Für Lösungen mit eigener Subdomain (n8n, Hindsight, Formica-Verwaltung). Beispiel: Hostname ki.cpbau.de, hier cpbau.de → n8n.cpbau.de. Mit einem Wildcard-Zertifikat *.cpbau.de nötig, weil es n8n.ki.cpbau.de nicht abdeckt.</div></div></div>
+        <div class="row acc-cert"><span class="lbl">Zertifikat</span>
+          <div><div id="cert-info" class="small"></div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;align-items:center">
+              <label class="small">PFX/P12 <input type="file" id="cert-pfx" accept=".pfx,.p12"></label>
+              <input type="password" id="cert-pfx-pw" placeholder="PFX-Passwort" style="max-width:160px" autocomplete="off">
+              <span class="muted small">oder</span>
+              <label class="small">Zertifikat (PEM, mit Kette) <input type="file" id="cert-crt" accept=".pem,.crt,.cer"></label>
+              <label class="small">Schlüssel (PEM, unverschlüsselt) <input type="file" id="cert-key" accept=".pem,.key"></label>
+              <button class="btn small" type="button" onclick="uploadCert()">Hochladen</button></div>
+            <div class="hint">Formica prüft, ob Schlüssel und Zertifikat zusammenpassen, und zeigt das Ablaufdatum in der Übersicht. Bei einem neuen Zertifikat einfach erneut hochladen und „Übernehmen“.</div>
+            <div id="cert-msg"></div></div></div>
         <div class="row acc-acme"><label class="lbl" for="general.acme_email">E-Mail für Let's Encrypt</label><div><input type="email" id="general.acme_email"></div></div>
         <div class="row acc-acme"><label class="lbl" for="general.acme_challenge">Nachweis gegenüber Let's Encrypt</label>
           <div><select id="general.acme_challenge" onchange="accessVisibility()" style="max-width:360px"><option value="http">über Port 80 (aus dem Internet erreichbar)</option><option value="dns">über DNS (kein offener Port, Server darf intern sein)</option></select>
@@ -628,7 +644,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
-const ACCESS = { http: "Nur HTTP", internal: "HTTPS (eigene CA)", acme: "HTTPS (Let's Encrypt)", proxy: "Hinter Reverse Proxy" };
+const ACCESS = { http: "Nur HTTP", internal: "HTTPS (eigene CA)", acme: "HTTPS (Let's Encrypt)", cert: "HTTPS (eigenes Zertifikat)", proxy: "Hinter Reverse Proxy" };
 let VERSION = "", CFG = null, TAB = "overview", jobTimer = null, svcTimer = null, logTimer = null;
 
 async function api(path, body) {
@@ -800,7 +816,9 @@ async function testEmbed() {
 }
 function accessVisibility() {
   const a = document.querySelector("input[name=access]:checked")?.value || "http";
-  document.querySelectorAll(".acc-https").forEach(e => e.classList.toggle("hidden", !(a === "internal" || a === "acme")));
+  document.querySelectorAll(".acc-https").forEach(e => e.classList.toggle("hidden", !(a === "internal" || a === "acme" || a === "cert")));
+  document.querySelectorAll(".acc-cert").forEach(e => e.classList.toggle("hidden", a !== "cert"));
+  if (a === "cert") showCert();
   document.querySelectorAll(".acc-acme").forEach(e => e.classList.toggle("hidden", a !== "acme"));
   document.querySelectorAll(".acc-dns").forEach(e => e.classList.toggle("hidden", a !== "acme" || $("general.acme_challenge").value !== "dns"));
   document.querySelectorAll(".acc-proxy").forEach(e => e.classList.toggle("hidden", a !== "proxy"));
@@ -830,6 +848,23 @@ async function testBackend() {
   $("t-res").innerHTML = r.ok
     ? `<div class="msg ok">Verbunden mit ${esc(r.url)}. Modelle: ${r.models.map(m => `<span class="tag">${esc(m)}</span>`).join("") || "keine"}</div>`
     : `<div class="msg bad">${esc(r.error)}</div>`;
+}
+function certText(c) {
+  if (!c) return '<span class="muted">Noch kein Zertifikat hochgeladen.</span>';
+  const cls = c.days == null ? "" : c.days < 14 ? "bad" : c.days < 30 ? "warn" : "ok";
+  return `<span class="dot ${cls}"></span> <b>${esc(c.names.join(", "))}</b> · gültig bis ${c.expires ? new Date(c.expires * 1000).toLocaleDateString("de-DE") : "?"}${c.days != null ? ` (noch ${c.days} Tage)` : ""}${c.issuer ? " · " + esc(c.issuer) : ""}`;
+}
+async function showCert() { const r = await api("/api/cert"); $("cert-info").innerHTML = certText(r.cert); }
+function fileB64(input) {
+  return new Promise((ok) => { const f = input.files[0]; if (!f) return ok(""); const rd = new FileReader(); rd.onload = () => ok(rd.result.split(",")[1] || ""); rd.readAsDataURL(f); });
+}
+async function uploadCert() {
+  const body = { pfx: await fileB64($("cert-pfx")), password: $("cert-pfx-pw").value, cert: await fileB64($("cert-crt")), key: await fileB64($("cert-key")) };
+  const r = await api("/api/cert", body);
+  if (!r.ok) return msg("cert-msg", "bad", r.error);
+  msg("cert-msg", "ok", "Zertifikat geprüft und gespeichert. Jetzt „Übernehmen“, damit Caddy es nutzt.");
+  $("cert-info").innerHTML = certText(r.cert);
+  for (const id of ["cert-pfx", "cert-crt", "cert-key", "cert-pfx-pw"]) $(id).value = "";
 }
 function ssoUVis() {
   const on = $("users.sso").checked, own = $("users.sso_own_app").checked;
@@ -959,7 +994,7 @@ async function loadCockpit() {
     : `<text x="150" y="34" text-anchor="middle" font-size="11" fill="var(--muted)">${c.gpu == null ? "kein MyrmidLM-Dashboard verbunden" : "sammle Werte …"}</text>`;
   const tm = (t) => new Date(t * 1000).toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit" });
   $("c-events").innerHTML = (c.events || []).map((e) => `<div><span class="t">${tm(e.t)}</span><span class="${e.level}">${esc(e.text)}</span></div>`).join("") || '<span class="muted small">Noch keine Ereignisse.</span>';
-  const sec = c.security, acc = { http: ["bad", "Nur HTTP: Passwörter gehen unverschlüsselt durchs Netz"], internal: ["ok", "HTTPS mit eigener CA"], acme: ["ok", "HTTPS mit Let's Encrypt"], proxy: ["ok", "HTTPS über den vorgeschalteten Reverse Proxy"] }[sec.access];
+  const sec = c.security, acc = { http: ["bad", "Nur HTTP: Passwörter gehen unverschlüsselt durchs Netz"], internal: ["ok", "HTTPS mit eigener CA"], acme: ["ok", "HTTPS mit Let's Encrypt"], cert: sec.cert ? [sec.cert.days < 14 ? "bad" : sec.cert.days < 30 ? "warn" : "ok", `HTTPS mit eigenem Zertifikat, gültig bis ${new Date(sec.cert.expires * 1000).toLocaleDateString("de-DE")} (noch ${sec.cert.days} Tage)`] : ["bad", "Eigenes Zertifikat fehlt"], proxy: ["ok", "HTTPS über den vorgeschalteten Reverse Proxy"] }[sec.access];
   $("c-sec").innerHTML = [
     [sec.password ? "ok" : "bad", "Admin-Passwort", sec.password ? "gesetzt" : "fehlt"],
     [sec.totp ? "ok" : "warn", "Zwei-Faktor-Anmeldung", sec.totp ? "aktiv" : "nicht eingerichtet (folgt in einer der nächsten Versionen)"],
