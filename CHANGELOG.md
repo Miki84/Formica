@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.5.5
+- Fehler behoben: Seit 0.5.0 blieb die Übersicht leer (keine Lösungen, Dienststatus „…“), weil die Dienstliste an den Hermes-Bausteinen abbrach. Betroffen war die Anzeige, nicht der Betrieb der Dienste.
+
 ## 0.5.4
 - **Interaktive Antworten (OpenUI)**, neue Lösung: Formica richtet das Werkzeug „OpenUI“ des OpenUI-Teams in Open WebUI ein, für alle Benutzer freigegeben. Das Modell antwortet damit bei passenden Fragen mit Diagrammen, Tabellen, Formularen, Schritten und Folgefragen; Klicks und Formulare gehen als Nachricht zurück in den Chat.
 - Der Renderer (OpenUI 0.2.4, MIT) kommt mit HTTPS von diesem Server statt vom CDN, also auch ohne Internetzugriff der Benutzer. Werkzeug und Renderer werden aus festen Versionen geladen und gegen Prüfsummen geprüft.

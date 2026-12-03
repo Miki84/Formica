@@ -1930,6 +1930,10 @@ def _add_minutes(hhmm: str, minutes: int) -> str:
     return f"{t // 60:02d}:{t % 60:02d}"
 
 
+# modules that run an image registered under another name
+MODULE_IMAGE = {"hermes-init": "hermes", "hermes-bridge": "hermes-bridge-slim"}
+
+
 def services_status() -> list[dict]:
     state = {}
     if (STACK / "compose.yaml").exists():
@@ -1950,7 +1954,7 @@ def services_status() -> list[dict]:
                 }
     cfg = load_config()
     active = set(enabled_services(cfg))
-    rows = [(n, l, d, o, IMAGES[n]) for n, l, d, o in MODULES]
+    rows = [(n, l, d, o, IMAGES.get(MODULE_IMAGE.get(n, n), "")) for n, l, d, o in MODULES]
     rows += [("custom-" + c["id"], c.get("label") or c["id"], c.get("desc") or "Eigene Lösung", True, c["image"])
              for c in custom_solutions(cfg)]
     out = []
