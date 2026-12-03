@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.5.4
+- **Interaktive Antworten (OpenUI)**, neue Lösung: Formica richtet das Werkzeug „OpenUI“ des OpenUI-Teams in Open WebUI ein, für alle Benutzer freigegeben. Das Modell antwortet damit bei passenden Fragen mit Diagrammen, Tabellen, Formularen, Schritten und Folgefragen; Klicks und Formulare gehen als Nachricht zurück in den Chat.
+- Der Renderer (OpenUI 0.2.4, MIT) kommt mit HTTPS von diesem Server statt vom CDN, also auch ohne Internetzugriff der Benutzer. Werkzeug und Renderer werden aus festen Versionen geladen und gegen Prüfsummen geprüft.
+- Wahlweise in allen Modellen eingeschaltet oder von den Benutzern im Chat zuzuschalten. Beim Deaktivieren entfernt Formica das Werkzeug wieder.
 ## 0.5.3
 - **Eigenes Zertifikat hochladen** (neue Zugriffsart „HTTPS mit eigenem Zertifikat“): PFX/P12 mit Passwort (auch ältere Windows-Exporte) oder PEM-Zertifikat mit Kette plus Schlüssel. Formica prüft, ob Schlüssel und Zertifikat zusammenpassen und ob es für den Hostnamen und alle Subdomains gilt, und zeigt das Ablaufdatum in der Übersicht (gelb unter 30, rot unter 14 Tagen).
 - Neue Einstellung **„Subdomains unter“**: Subdomains der Lösungen unter einer anderen Domäne als dem Hostnamen, z. B. ki.cpbau.de mit n8n.cpbau.de, passend zu einem Wildcard-Zertifikat *.cpbau.de

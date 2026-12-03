@@ -967,6 +967,7 @@ const ICONS = {
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   brain: '<path d="M9 3a3 3 0 0 0-3 3v.5A3 3 0 0 0 4 9.3a3 3 0 0 0 .7 4.7A3 3 0 0 0 7 18.5 3 3 0 0 0 12 20V5a2 2 0 0 0-3-2zM15 3a3 3 0 0 1 3 3v.5a3 3 0 0 1 2 2.8 3 3 0 0 1-.7 4.7 3 3 0 0 1-2.3 4.5A3 3 0 0 1 12 20"/>',
+  spark: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15v-3M11 15V9M15 15v-5M3 8h18"/>',
   agent: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M8 4h8M9 14h.01M15 14h.01M9 17h6"/>' };
 const ico = (k) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[k] || ICONS.box}</svg>`;
 const STATE_SOL = { running: "Läuft", partial: "Teilweise", stopped: "Gestoppt", available: "Verfügbar" };
@@ -1069,6 +1070,15 @@ async function loadSolutions() {
         <input type="password" data-hs="key" class="hs-connect" placeholder="${st.key_set ? "Key gespeichert" : "API-Key (falls gesetzt)"}" style="max-width:200px">
         <button class="btn small" onclick="solHindsight()">Speichern</button></div>
       <p class="hint" style="margin-top:6px">Ist Hermes Agent aktiv, nutzt er Hindsight automatisch als Gedächtnis: jedes Hermes-Profil (also jeder Benutzer) bekommt seine eigene Bank <code>hermes-&lt;profil&gt;</code>. Sprachmodell und Embeddings kommen von MyrmidLM bzw. Formica.${x.enabled && st.mode !== "connect" ? ` Oberfläche: Zugangsschlüssel <code>${esc(x.ui_key || "")}</code>` : ""}</p>` : "";
+    const ou = x.openui || {};
+    const genui = x.id === "genui" ? `<div class="opts"><span class="small muted">Renderer</span>
+        <select data-gu="source"><option value="local"${st.source !== "cdn" ? " selected" : ""}>von diesem Server (ohne Internet)</option><option value="cdn"${st.source === "cdn" ? " selected" : ""}>vom CDN (jsDelivr)</option></select>
+        <label class="small"><input type="checkbox" data-gu="default_on"${st.default_on !== false ? " checked" : ""}> in allen Modellen eingeschaltet</label>
+        <button class="btn small" onclick="solGenui()">Speichern</button>
+        ${x.enabled ? `<button class="btn small" onclick="genuiSync()">Jetzt einrichten</button>` : ""}</div>
+      ${x.enabled ? `<p class="hint" style="margin-top:6px">${ou.installed && !ou.error ? `<span class="dot ok"></span> In Open WebUI eingerichtet (Renderer ${esc(ou.version || "")}, ${esc(ou.time || "")}), geladen von <code>${esc(ou.base || "")}</code>.` : `<span class="dot warn"></span> ${esc(ou.error || "Noch nicht eingerichtet: „Übernehmen“ oder „Jetzt einrichten“.")}`}
+        ${st.source !== "cdn" && !ou.https ? `<br><b>Hinweis:</b> Ohne HTTPS lädt das Werkzeug den Renderer nicht von diesem Server, sondern vom CDN (jsDelivr, feste Version). Für den Betrieb ohne Internet eine HTTPS-Zugriffsart wählen.` : ""}</p>` : ""}
+      <p class="hint" style="margin-top:6px">Formica installiert das Werkzeug „OpenUI“ des OpenUI-Teams in Open WebUI, für alle Benutzer freigegeben. Das Modell antwortet damit bei passenden Fragen mit Diagrammen, Tabellen, Formularen, Schritten oder Folgefragen statt nur mit Text; Klicks und Formulare gehen als Nachricht zurück in den Chat. Das Modell muss Werkzeugaufrufe gut beherrschen (größere Modelle). Die Oberfläche erscheint, sobald das Modell fertig ist, nicht schon beim Schreiben. Ohne „in allen Modellen eingeschaltet“ schalten Benutzer es im Chat über das Werkzeug-Symbol ein.</p>` : "";
     const custom = x.custom ? `<button class="btn small" onclick="customEdit('${x.id}')">Bearbeiten</button><button class="btn small" onclick="customDelete('${x.id}')">Entfernen</button>` : "";
     return `<div class="card solx" data-sol="${x.id}">
       <div class="head"><div class="ico" style="width:38px;height:38px;border-radius:10px;display:grid;place-items:center;background:color-mix(in srgb,var(--c2) 18%,transparent);color:var(--c2)">${ico(x.icon)}</div>
@@ -1079,7 +1089,7 @@ async function loadSolutions() {
         ${custom}
         <label class="toggle" title="${x.core ? "Kern von Formica, immer aktiv" : x.enabled ? "Deaktivieren" : "Aktivieren"}"><input type="checkbox" ${x.enabled ? "checked" : ""} ${x.core ? "disabled" : ""} onchange="solToggle('${x.id}', this.checked)"><i></i></label></div>
       ${x.enabled ? `<div class="members">${x.members.map((m) => `<span title="${esc(m.image)}"><span class="dot ${m.state === "running" || (m.state === "exited" && /-(init|model)$/.test(m.name)) ? "ok" : m.state === "aus" ? "" : "bad"}"></span>${esc(m.label)}</span>`).join("")}</div>` : ""}
-      ${routing}${whisper}${files}${images}${hermes}${hindsight}</div>`;
+      ${routing}${whisper}${files}${images}${hermes}${hindsight}${genui}</div>`;
   }).join("");
   imVis(); hmVis(); hsVis();
 }
@@ -1120,6 +1130,17 @@ function hsVis() {
   document.querySelectorAll(".hs-connect").forEach((e) => e.classList.toggle("hidden", m.value !== "connect"));
 }
 $("s-list").addEventListener("change", (ev) => { if (ev.target.dataset.hs === "mode") hsVis(); });
+async function solGenui() {
+  const settings = { source: document.querySelector('[data-gu="source"]').value, default_on: document.querySelector('[data-gu="default_on"]').checked };
+  const r = await api("/api/solution/genui", { settings });
+  if (!r.ok) return alert(r.error);
+  await apply(false);
+}
+async function genuiSync() {
+  const r = await api("/api/genui/sync", {});
+  if (!r.ok) return alert(r.error);
+  switchTab("overview"); pollJob();
+}
 async function solHindsight() {
   const settings = {}; document.querySelectorAll("[data-hs]").forEach((e) => { settings[e.dataset.hs] = e.value; });
   const r = await api("/api/solution/hindsight", { settings });

@@ -23,6 +23,7 @@ import base64
 import hashlib
 import hmac
 import html
+import io
 import json
 import os
 import re
@@ -30,6 +31,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+import tarfile
 import threading
 import time
 import urllib.error
@@ -163,6 +165,9 @@ CATALOG = [
      "desc": "Langzeitgedächtnis für Hermes: merkt sich Fakten und Zusammenhänge, eine Bank je Benutzer",
      "services": ["hindsight-db", "hindsight"], "web": ("hindsight", 9999),
      "routing": {"type": "port", "port": 9999, "sub": "memory"}},
+    {"id": "genui", "label": "Interaktive Antworten (OpenUI)", "icon": "spark",
+     "desc": "Generative UI: Diagramme, Tabellen, Formulare und Karten direkt im Chat (Werkzeug für Open WebUI)",
+     "services": []},
     {"id": "n8n", "label": "n8n", "icon": "flow",
      "desc": "Workflows und Automatisierung", "services": ["n8n"], "web": ("n8n", 5678),
      "routing": {"type": "port", "port": 5678, "sub": "n8n"}},
@@ -178,6 +183,19 @@ IMAGE_MODELS = {
     "sdxl-turbo": {"label": "SDXL Turbo (bessere Bilder, GPU empfohlen, Lizenz prüfen)",
                    "url": "https://huggingface.co/stabilityai/sdxl-turbo/resolve/main/sd_xl_turbo_1.0_fp16.safetensors",
                    "file": "sd_xl_turbo_1.0_fp16.safetensors", "steps": 4, "cfg": 1.0, "size": "512x512"},
+}
+# OpenUI (Generative UI): the Open WebUI tool of the OpenUI team and the renderer bundle (MIT).
+# Both are fetched at install time from pinned versions and checked against these hashes.
+OPENUI = {
+    "version": "0.2.4",
+    "bundle": "https://registry.npmjs.org/@openuidev/browser-bundle/-/browser-bundle-0.2.4.tgz",
+    "files": {"openui-bundle.min.js": "dc8e5b21473ed0666df7b94b0f6e8d3e227c57a3b48eaf356af610771bc626d2",
+              "openui-styles.css": "cf8b366371332394ca5975748eba94cf7b8281565aba2e62ba27106055aeeb1c"},
+    "tool": "https://raw.githubusercontent.com/thesysdev/openwebui-plugin/"
+            "670511f87eb0a79824f91f3e2eca5e23b16581e1/tool.py",
+    "tool_sha256": "8b36a20c3f046a2d95b23884445098e0f0d3789ec393502e038f3e3490b1862c",
+    "tool_id": "openui",
+    "path": "/formica-openui",  # where Caddy serves the bundle (next to Open WebUI)
 }
 WHISPER_MODELS = ["Systran/faster-whisper-small", "Systran/faster-whisper-medium",
                   "deepdml/faster-whisper-large-v3-turbo-ct2", "Systran/faster-distil-whisper-large-v3"]
@@ -408,6 +426,7 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 "hermes": {"mode": "deploy", "users": "per_user", "model": "", "context": "", "name": "Hermes",
                            "terminal": "admins", "url": "", "key": "", "mapping": "", "fallback": "deny"},
                 "hindsight": {"mode": "deploy", "model": "", "reranker": "local", "url": "", "key": ""},
+                "genui": {"source": "local", "default_on": True},
                 }.get(sid, {})
     settings.update(raw.get("settings") or {})
     return {"enabled": bool(cat.get("core") or raw.get("enabled")), "routing": routing, "settings": settings}
@@ -753,12 +772,29 @@ def install_cert(cert_pem: bytes, key_pem: bytes) -> dict:
     return cert_info() or {}
 
 
+def openui_local(cfg: dict) -> bool:
+    """Serve the OpenUI renderer from this server (no CDN). Needs HTTPS: the tool only loads https sources."""
+    gu = solution_conf(cfg, "genui")
+    return gu["enabled"] and gu["settings"].get("source", "local") == "local" and webui_url(cfg).startswith("https://")
+
+
+def openui_base(cfg: dict) -> str:
+    if openui_local(cfg):
+        return webui_url(cfg) + OPENUI["path"]
+    return f"https://cdn.jsdelivr.net/npm/@openuidev/browser-bundle@{OPENUI['version']}"
+
+
 def render_caddyfile(cfg: dict) -> str:
     g = cfg["general"]
-    upstream = "reverse_proxy open-webui:8080"
+    handles = []
     if "files" in enabled_services(cfg):  # downloads of "Dateien erzeugen"
-        upstream = ("handle_path /formica-files/* {\n\t\treverse_proxy files:8000\n\t}\n"
-                    "\thandle {\n\t\treverse_proxy open-webui:8080\n\t}")
+        handles.append("handle_path /formica-files/* {\n\t\treverse_proxy files:8000\n\t}")
+    if openui_local(cfg):  # renderer of the OpenUI tool, loaded by the chat's sandboxed iframes
+        handles.append(f"handle_path {OPENUI['path']}/* {{\n\t\troot * /srv/openui\n"
+                       "\t\theader Cache-Control \"public, max-age=86400\"\n"
+                       "\t\theader Access-Control-Allow-Origin \"*\"\n\t\tfile_server\n\t}")
+    upstream = "reverse_proxy open-webui:8080" if not handles else \
+        "\n\t".join(handles) + "\n\thandle {\n\t\treverse_proxy open-webui:8080\n\t}"
     glob = ["admin off"]
     if g["access"] in ("http", "proxy"):
         glob.append("auto_https off")
@@ -1004,6 +1040,10 @@ def render_compose(cfg: dict) -> dict:
                           "OPENAI_API_KEYS": f"{b['key'] or 'none'};{s['hermes_bridge_key']}",
                           "ENABLE_FORWARD_USER_INFO_HEADERS": "true",
                           "FORWARD_USER_INFO_HEADER_JWT_SECRET": s["hermes_jwt"]})
+    gu = solution_conf(cfg, "genui")
+    if gu["enabled"] and gu["settings"].get("default_on", True):
+        # every model without own tool settings starts with the OpenUI tool switched on
+        webui_env["DEFAULT_MODEL_METADATA"] = json.dumps({"toolIds": [OPENUI["tool_id"]]})
     if "searxng" in active:
         webui_env.update({"ENABLE_WEB_SEARCH": "true", "WEB_SEARCH_ENGINE": "searxng",
                           "SEARXNG_QUERY_URL": "http://searxng:8080/search?q=<query>",
@@ -1068,7 +1108,8 @@ def render_compose(cfg: dict) -> dict:
             "restart": "unless-stopped",
             "ports": caddy_ports,
             "volumes": ["./caddy/Caddyfile:/etc/caddy/Caddyfile:ro", "caddy_data:/data", "caddy_config:/config"]
-            + (["./caddy/certs:/certs:ro"] if g["access"] == "cert" else []),
+            + (["./caddy/certs:/certs:ro"] if g["access"] == "cert" else [])
+            + (["./caddy/openui:/srv/openui:ro"] if openui_local(cfg) else []),
             "extra_hosts": ["host.docker.internal:host-gateway"],  # Formica-Verwaltung through Caddy
             "depends_on": ["open-webui"],
             "networks": ["formica"],
@@ -1291,6 +1332,8 @@ def render(cfg: dict) -> None:
     compose.write_text(head + to_yaml(render_compose(cfg)) + "\n")
     os.chmod(compose, 0o600)  # holds the database passwords
     (STACK / "caddy" / "Caddyfile").write_text(render_caddyfile(cfg))
+    if openui_local(cfg):
+        (OPENUI_DIR / "dist").mkdir(parents=True, exist_ok=True)  # bind mount; filled by openui_sync
     (STACK / "searxng").mkdir(parents=True, exist_ok=True)
     (STACK / "searxng" / "settings.yml").write_text(
         "# Erzeugt von Formica\nuse_default_settings: true\n"
@@ -1396,12 +1439,207 @@ def apply_stack(pull: bool = False) -> bool:
     if before is not None and before != caddyfile.read_text():
         # a bind-mounted file: compose does not notice the change by itself
         steps.append(compose_cmd("restart", "caddy"))
+    if solution_conf(cfg, "genui")["enabled"] or openui_state().get("installed"):
+        steps.append(openui_sync)  # the tool lives inside Open WebUI, not in a container of its own
     def done():
         c = load_config()
         c["applied"] = time.strftime("%Y-%m-%d %H:%M")
         save_config(c)
 
     return JOB.start("Aktualisieren" if pull else "Übernehmen", steps, done)
+
+
+# --------------------------------------------------------------------------
+# OpenUI: Generative UI as a tool inside Open WebUI
+# --------------------------------------------------------------------------
+# Open WebUI has no setting to preinstall a tool, so Formica uses its API like
+# an admin would: with a short-lived token of the kind Open WebUI issues for its
+# own automations (signed with WEBUI_SECRET_KEY, bound to the admin's session
+# stamp), sent from inside the container to localhost.
+
+OPENUI_DIR = STACK / "caddy" / "openui"   # served by Caddy under OPENUI["path"]
+OPENUI_CACHE = HOME / "cache" / "openui"
+OPENUI_STATE = HOME / "openui.json"
+OPENUI_NAME = "OpenUI – Interaktive Antworten"
+
+_OWUI_CALL = r"""
+import json, sys, urllib.error, urllib.request
+a = json.load(sys.stdin)
+body = None if a.get("body") is None else json.dumps(a["body"]).encode()
+req = urllib.request.Request("http://localhost:8080" + a["path"], data=body, method=a["method"],
+                             headers={"Authorization": "Bearer " + a["token"], "Content-Type": "application/json"})
+try:
+    r = urllib.request.urlopen(req, timeout=120)
+    print(json.dumps({"status": r.status, "body": r.read().decode("utf-8", "replace")}))
+except urllib.error.HTTPError as e:
+    print(json.dumps({"status": e.code, "body": e.read().decode("utf-8", "replace")}))
+except Exception as e:
+    print(json.dumps({"status": 0, "body": str(e)}))
+"""
+
+
+def openui_state() -> dict:
+    try:
+        return json.loads(OPENUI_STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _openui_save_state(**kw) -> None:
+    st = {**openui_state(), **kw, "time": time.strftime("%Y-%m-%d %H:%M")}
+    OPENUI_STATE.write_text(json.dumps(st, indent=1))
+
+
+def _download(url: str, timeout: int = 180) -> bytes:
+    req = urllib.request.Request(url, headers={"User-Agent": f"Formica/{version()}"})
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+def openui_tool_source() -> str:
+    """tool.py of the OpenUI team at a pinned commit (not shipped with Formica: the repo has no license)."""
+    OPENUI_CACHE.mkdir(parents=True, exist_ok=True)
+    cached = OPENUI_CACHE / f"tool-{OPENUI['tool_sha256'][:12]}.py"
+    if cached.exists() and hashlib.sha256(cached.read_bytes()).hexdigest() == OPENUI["tool_sha256"]:
+        return cached.read_text()
+    data = _download(OPENUI["tool"])
+    if hashlib.sha256(data).hexdigest() != OPENUI["tool_sha256"]:
+        raise RuntimeError("tool.py von GitHub hat nicht die erwartete Prüfsumme, nicht installiert")
+    cached.write_bytes(data)
+    return data.decode()
+
+
+def openui_bundle(log) -> None:
+    """Renderer and styles (MIT) from npm into the folder Caddy serves."""
+    dist = OPENUI_DIR / "dist"
+    want = OPENUI["files"]
+    if all((dist / f).exists() and hashlib.sha256((dist / f).read_bytes()).hexdigest() == h for f, h in want.items()):
+        return
+    log(f"OpenUI: lade Renderer {OPENUI['version']} von npm")
+    with tarfile.open(fileobj=io.BytesIO(_download(OPENUI["bundle"])), mode="r:gz") as tar:
+        got = {}
+        for f in want:
+            m = tar.extractfile(f"package/dist/{f}")
+            got[f] = m.read() if m else b""
+        lic = tar.extractfile("package/LICENSE")
+        lic = lic.read() if lic else b""
+    for f, h in want.items():
+        if hashlib.sha256(got[f]).hexdigest() != h:
+            raise RuntimeError(f"{f} hat nicht die erwartete Prüfsumme, nicht installiert")
+    dist.mkdir(parents=True, exist_ok=True)
+    for f, data in got.items():
+        (dist / f).write_bytes(data)
+    if lic:
+        (OPENUI_DIR / "LICENSE").write_bytes(lic)
+
+
+def owui_call(token: str, method: str, path: str, body=None, timeout: int = 150) -> tuple[int, str]:
+    """An API call from inside the Open WebUI container (no port, TLS or proxy in between)."""
+    try:
+        p = subprocess.run(compose_cmd("exec", "-T", "open-webui", "python3", "-c", _OWUI_CALL),
+                           input=json.dumps({"token": token, "method": method, "path": path, "body": body}),
+                           capture_output=True, text=True, timeout=timeout)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        return 0, str(e)
+    line = (p.stdout.strip().splitlines() or [""])[-1]
+    try:
+        r = json.loads(line)
+        return r["status"], r["body"]
+    except (ValueError, KeyError):
+        return 0, (p.stdout + p.stderr).strip()[-300:]
+
+
+def owui_admin() -> tuple[str, str | None] | None:
+    """The first active admin of Open WebUI and its session stamp."""
+    sql = ('SELECT u.id, a.session_stamp IS NULL, coalesce(a.session_stamp, \'\') FROM "user" u '
+           "JOIN auth a ON a.id = u.id WHERE u.role = 'admin' AND a.active ORDER BY u.created_at LIMIT 1")
+    code, out = run(compose_cmd("exec", "-T", "postgres", "psql", "-U", "openwebui", "-d", "openwebui",
+                                "-At", "-F", "\t", "-c", sql), timeout=30)
+    if code != 0:
+        raise RuntimeError("Datenbank von Open WebUI nicht erreichbar: " + out.strip()[-200:])
+    rows = [ln.split("\t") for ln in out.splitlines() if ln.count("\t") == 2]
+    if not rows:
+        return None
+    uid, is_null, stamp = rows[0]
+    return uid, (None if is_null == "t" else stamp)
+
+
+def owui_token(cfg: dict, uid: str, stamp: str | None, ttl: int = 600) -> str:
+    def b64(obj) -> str:
+        return base64.urlsafe_b64encode(json.dumps(obj, separators=(",", ":")).encode()).rstrip(b"=").decode()
+    now = int(time.time())
+    head = b64({"alg": "HS256", "typ": "JWT"}) + "." + b64(
+        {"id": uid, "typ": "automation", "session_stamp": stamp, "exp": now + ttl, "iat": now,
+         "jti": secrets.token_hex(16)})
+    sig = hmac.new(cfg["secrets"]["webui_secret"].encode(), head.encode(), hashlib.sha256).digest()
+    return head + "." + base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
+
+
+def openui_sync(log) -> bool:
+    """Install, update or remove the OpenUI tool in Open WebUI. Never fails the whole job:
+    the stack runs without it, the state shows what is missing."""
+    cfg = load_config()
+    gu = solution_conf(cfg, "genui")
+    tid = OPENUI["tool_id"]
+    try:
+        if gu["enabled"] and openui_local(cfg):
+            openui_bundle(log)
+        tool = openui_tool_source() if gu["enabled"] else ""
+        log("OpenUI: warte auf Open WebUI")
+        for _ in range(60):
+            code, _b = owui_call("-", "GET", "/health", timeout=20)
+            if code == 200:
+                break
+            time.sleep(3)
+        else:
+            raise RuntimeError("Open WebUI antwortet nicht")
+        adm = owui_admin()
+        if not adm:
+            msg = ("In Open WebUI gibt es noch keinen Admin. Nach der ersten Anmeldung hier "
+                   "„Jetzt einrichten“ klicken.")
+            log("OpenUI: " + msg)
+            _openui_save_state(error=msg)
+            return True
+        token = owui_token(cfg, *adm)
+        if not gu["enabled"]:
+            code, body = owui_call(token, "DELETE", f"/api/v1/tools/id/{tid}/delete")
+            if code not in (200, 401, 404):
+                raise RuntimeError(f"Entfernen: {code} {body[:200]}")
+            log("OpenUI: Werkzeug aus Open WebUI entfernt")
+            _openui_save_state(installed=False, error="")
+            return True
+        public = [{"principal_type": "user", "principal_id": "*", "permission": "read"}]
+        form = {"id": tid, "name": OPENUI_NAME, "content": tool, "access_grants": public,
+                "meta": {"description": "Antwortet mit interaktiven Diagrammen, Tabellen, Formularen und Karten "
+                                        "(OpenUI Lang), eingerichtet von Formica"}}
+        code, body = owui_call(token, "GET", f"/api/v1/tools/id/{tid}")
+        if code == 200:
+            cur = json.loads(body or "{}")
+            if cur.get("content") != tool or cur.get("name") != OPENUI_NAME:
+                code, body = owui_call(token, "POST", f"/api/v1/tools/id/{tid}/update", form)
+                if code != 200:
+                    raise RuntimeError(f"Aktualisieren: {code} {body[:300]}")
+                log("OpenUI: Werkzeug aktualisiert")
+        else:
+            code, body = owui_call(token, "POST", "/api/v1/tools/create", form)
+            if code != 200:
+                raise RuntimeError(f"Anlegen: {code} {body[:300]}")
+            log("OpenUI: Werkzeug in Open WebUI angelegt")
+        code, body = owui_call(token, "POST", f"/api/v1/tools/id/{tid}/access/update", {"access_grants": public})
+        if code != 200:
+            log(f"OpenUI: Freigabe für alle Benutzer fehlgeschlagen ({code})")
+        base = openui_base(cfg)
+        code, body = owui_call(token, "POST", f"/api/v1/tools/id/{tid}/valves/update", {"cdn_base_url": base})
+        if code != 200:
+            raise RuntimeError(f"Einstellungen: {code} {body[:300]}")
+        log(f"OpenUI: Renderer von {base}")
+        _openui_save_state(installed=True, version=OPENUI["version"], base=base, error="")
+        event("OpenUI in Open WebUI eingerichtet")
+    except Exception as e:  # noqa: BLE001 - reported in the job log and the solution card
+        log(f"OpenUI: {e}")
+        _openui_save_state(error=str(e))
+        event(f"OpenUI: {e}", "warn")
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -1753,7 +1991,11 @@ def solutions_status(cfg: dict) -> list[dict]:
                                  **({"key_set": bool(sc["settings"].get("key"))} if "key" in sc["settings"] else {})},
                     "url": webui_url(cfg) if cat["id"] == "chat" else (route_url(cfg, rt) if rt else None),
                     **({"ui_key": cfg["secrets"]["hindsight_ui"]} if cat["id"] == "hindsight" else {}),
-                    "state": overall(members, sc["enabled"]),
+                    **({"openui": {**openui_state(), "local": openui_local(cfg), "base": openui_base(cfg),
+                                   "https": webui_url(cfg).startswith("https://")}} if cat["id"] == "genui" else {}),
+                    "state": ("partial" if cat["id"] == "genui" and sc["enabled"] and
+                              (openui_state().get("error") or not openui_state().get("installed"))
+                              else overall(members, sc["enabled"])),
                     "members": [{"name": n, "label": next((m[1] for m in MODULES if m[0] == n), n),
                                  "state": svc.get(n, {}).get("state", "aus"), "image": IMAGES.get(n, "")}
                                 for n in members]})
@@ -2731,6 +2973,10 @@ class Handler(BaseHTTPRequestHandler):
                   f"gültig bis {time.strftime('%d.%m.%Y', time.localtime(info.get('expires') or 0))}) von {sess['user']}",
                   source="sicherheit")
             return self._json(200, {"ok": True, "cert": info})
+        if path == "/api/genui/sync":
+            if not JOB.start("OpenUI einrichten", [openui_sync]):
+                return self._json(409, {"error": "Es läuft bereits ein Vorgang."})
+            return self._json(200, {"ok": True})
         if path == "/api/backup/run":
             if not JOB.start("Sicherung", [backup_job("manuell")]):
                 return self._json(409, {"error": "Es läuft bereits ein Vorgang."})
@@ -2837,6 +3083,11 @@ class Handler(BaseHTTPRequestHandler):
                             st["url"] = "http://" + st["url"]
                         if ds.get("key"):
                             st["key"] = str(ds["key"]).strip()
+                    if sid == "genui":
+                        if ds.get("source") in ("local", "cdn"):
+                            st["source"] = ds["source"]
+                        if "default_on" in ds:
+                            st["default_on"] = bool(ds["default_on"])
                     if sid == "files" and ds.get("keep_days") is not None:
                         st["keep_days"] = max(1, min(365, float(ds["keep_days"])))
                     if sid == "images":
