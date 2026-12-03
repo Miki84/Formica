@@ -422,7 +422,7 @@
             <label class="choice"><input type="radio" name="access" value="acme">
               <div><b>HTTPS mit Let's Encrypt</b><div class="hint">Braucht einen öffentlichen DNS-Namen und Port 80/443 aus dem Internet erreichbar.</div></div></label>
             <label class="choice"><input type="radio" name="access" value="cert">
-              <div><b>HTTPS mit eigenem Zertifikat</b><div class="hint">Ein vorhandenes Zertifikat hochladen, z. B. das Wildcard-Zertifikat der Firma (*.cpbau.de). Gilt dann auch für die Subdomains.</div></div></label>
+              <div><b>HTTPS mit eigenem Zertifikat</b><div class="hint">Ein vorhandenes Zertifikat hochladen, z. B. das Wildcard-Zertifikat der Firma (*.domain.de). Gilt dann auch für die Subdomains.</div></div></label>
             <label class="choice"><input type="radio" name="access" value="proxy">
               <div><b>Hinter vorhandenem Reverse Proxy</b><div class="hint">Der Proxy der Firma macht HTTPS und leitet per HTTP an diesen Server weiter.</div></div></label>
           </div></div>
@@ -430,7 +430,7 @@
         <div class="row acc-https"><label class="lbl" for="general.https_port">HTTPS-Port</label><div><input type="number" id="general.https_port"></div></div>
         <div class="row"><label class="lbl" for="general.sub_domain">Subdomains unter</label>
           <div><input type="text" id="general.sub_domain" placeholder="leer = unter dem Hostnamen" style="max-width:260px">
-            <div class="hint">Für Lösungen mit eigener Subdomain (n8n, Hindsight, Formica-Verwaltung). Beispiel: Hostname ki.cpbau.de, hier cpbau.de → n8n.cpbau.de. Mit einem Wildcard-Zertifikat *.cpbau.de nötig, weil es n8n.ki.cpbau.de nicht abdeckt.</div></div></div>
+            <div class="hint">Für Lösungen mit eigener Subdomain (n8n, Hindsight, Formica-Verwaltung). Beispiel: Hostname ki.domain.de, hier domain.de → n8n.domain.de. Mit einem Wildcard-Zertifikat *.domain.de nötig, weil es n8n.ki.domain.de nicht abdeckt.</div></div></div>
         <div class="row acc-cert"><span class="lbl">Zertifikat</span>
           <div><div id="cert-info" class="small"></div>
             <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;align-items:center">
@@ -540,7 +540,7 @@
           <div><label class="switch"><input type="checkbox" id="users.sso_only"> nur Microsoft-Anmeldung (Passwort-Formular ausblenden)</label>
             <label class="switch"><input type="checkbox" id="users.sso_roles"> Zugriff nur mit App-Rolle <code>user</code> oder <code>admin</code> (in Entra unter „App-Rollen“ anlegen und zuweisen; <code>admin</code> wird Open-WebUI-Admin)</label>
             <label class="switch"><input type="checkbox" id="users.sso_groups"> Entra-Gruppen als Open-WebUI-Gruppen übernehmen (Gruppenanspruch in der Tokenkonfiguration nötig)</label>
-            <input type="text" id="users.sso_domains" placeholder="erlaubte E-Mail-Domänen, z. B. cpbau.de (leer = alle des Tenants)" style="margin-top:6px"></div></div>
+            <input type="text" id="users.sso_domains" placeholder="erlaubte E-Mail-Domänen, z. B. domain.de (leer = alle des Tenants)" style="margin-top:6px"></div></div>
       </div>
 
       <div class="card"><h2>Erweitert: eigene Umgebungsvariablen</h2>
@@ -577,7 +577,7 @@
         <div class="row"><label class="lbl" for="sso.tenant">Verzeichnis-ID (Tenant)</label><div><input type="text" id="sso.tenant" placeholder="00000000-0000-0000-0000-000000000000"></div></div>
         <div class="row"><label class="lbl" for="sso.client_id">Anwendungs-ID (Client)</label><div><input type="text" id="sso.client_id"></div></div>
         <div class="row"><label class="lbl" for="sso.client_secret">Geheimer Clientschlüssel</label><div><input type="password" id="sso.client_secret" autocomplete="new-password"></div></div>
-        <div class="row"><label class="lbl" for="sso.base_url">Adresse der Formica-Verwaltung</label><div><input type="text" id="sso.base_url" placeholder="https://formica.cpbau.local"><div class="hint">So, wie Admins Formica im Browser öffnen (https).</div></div></div>
+        <div class="row"><label class="lbl" for="sso.base_url">Adresse der Formica-Verwaltung</label><div><input type="text" id="sso.base_url" placeholder="https://formica.domain.local"><div class="hint">So, wie Admins Formica im Browser öffnen (https).</div></div></div>
         <div class="row"><label class="lbl" for="sso.admin_group">Gruppe „Admin“ (Objekt-ID)</label><div><input type="text" id="sso.admin_group" placeholder="optional"></div></div>
         <div class="row"><label class="lbl" for="sso.viewer_group">Gruppe „Nur lesen“ (Objekt-ID)</label><div><input type="text" id="sso.viewer_group" placeholder="optional"></div></div>
         <div class="flex"><button class="btn primary" onclick="saveSso()">Speichern</button><span class="muted small">Wirkt sofort, ohne „Übernehmen“.</span></div>
@@ -610,8 +610,8 @@
         <div class="row"><label class="lbl" for="backup.before_update">Vor jedem Formica-Update</label><div><input type="checkbox" id="backup.before_update"> erst sichern</div></div>
         <div class="row"><label class="lbl" for="backup.password">Verschlüsseln</label><div><input type="password" id="backup.password" autocomplete="new-password"><div class="hint">AES-256. Ohne dieses Passwort lässt sich die Sicherung nicht wiederherstellen: getrennt aufbewahren (z. B. Passwort-Tresor). Leer = unverschlüsselt.</div></div></div>
         <div class="row"><label class="lbl" for="backup.target">Zusätzlich kopieren nach</label><div><select id="backup.target" onchange="bkVis()" style="max-width:260px"><option value="none">nur auf diesem Server</option><option value="smb">Windows-Freigabe / NAS (SMB)</option><option value="sftp">SFTP</option><option value="s3">S3 (MinIO, Wasabi, AWS …)</option><option value="webdav">WebDAV (Nextcloud …)</option></select></div></div>
-        <div class="row bk-t bk-smb bk-sftp bk-webdav"><label class="lbl" for="backup.host">Server</label><div><input type="text" id="backup.host" placeholder="nas.cpbau.local bzw. https://cloud…/remote.php/dav/files/user"> <input type="number" id="backup.port" placeholder="Port" style="max-width:100px"></div></div>
-        <div class="row bk-t bk-smb"><label class="lbl" for="backup.domain">Domäne</label><div><input type="text" id="backup.domain" placeholder="CPBAU"></div></div>
+        <div class="row bk-t bk-smb bk-sftp bk-webdav"><label class="lbl" for="backup.host">Server</label><div><input type="text" id="backup.host" placeholder="nas.domain.local bzw. https://cloud…/remote.php/dav/files/user"> <input type="number" id="backup.port" placeholder="Port" style="max-width:100px"></div></div>
+        <div class="row bk-t bk-smb"><label class="lbl" for="backup.domain">Domäne</label><div><input type="text" id="backup.domain" placeholder="DOMAIN"></div></div>
         <div class="row bk-t bk-s3"><label class="lbl" for="backup.s3_endpoint">S3-Endpunkt</label><div><input type="text" id="backup.s3_endpoint" placeholder="https://s3.example.com"> <input type="text" id="backup.s3_region" placeholder="Region" style="max-width:140px"> <select id="backup.s3_provider" style="max-width:140px"><option>Other</option><option>Minio</option><option>AWS</option><option>Wasabi</option><option>Ceph</option><option>Synology</option></select></div></div>
         <div class="row bk-t bk-s3"><label class="lbl" for="backup.s3_bucket">Bucket</label><div><input type="text" id="backup.s3_bucket"></div></div>
         <div class="row bk-t bk-smb bk-sftp bk-webdav bk-s3"><label class="lbl" for="backup.user">Benutzer / Access Key</label><div><input type="text" id="backup.user"></div></div>

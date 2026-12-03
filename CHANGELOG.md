@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.5.6
+- Beispiele und Platzhalter in der Oberfläche einheitlich mit domain.de
+
 ## 0.5.5
 - Fehler behoben: Seit 0.5.0 blieb die Übersicht leer (keine Lösungen, Dienststatus „…“), weil die Dienstliste an den Hermes-Bausteinen abbrach. Betroffen war die Anzeige, nicht der Betrieb der Dienste.
 
@@ -9,7 +12,7 @@
 - Wahlweise in allen Modellen eingeschaltet oder von den Benutzern im Chat zuzuschalten. Beim Deaktivieren entfernt Formica das Werkzeug wieder.
 ## 0.5.3
 - **Eigenes Zertifikat hochladen** (neue Zugriffsart „HTTPS mit eigenem Zertifikat“): PFX/P12 mit Passwort (auch ältere Windows-Exporte) oder PEM-Zertifikat mit Kette plus Schlüssel. Formica prüft, ob Schlüssel und Zertifikat zusammenpassen und ob es für den Hostnamen und alle Subdomains gilt, und zeigt das Ablaufdatum in der Übersicht (gelb unter 30, rot unter 14 Tagen).
-- Neue Einstellung **„Subdomains unter“**: Subdomains der Lösungen unter einer anderen Domäne als dem Hostnamen, z. B. ki.cpbau.de mit n8n.cpbau.de, passend zu einem Wildcard-Zertifikat *.cpbau.de
+- Neue Einstellung **„Subdomains unter“**: Subdomains der Lösungen unter einer anderen Domäne als dem Hostnamen, z. B. ki.domain.de mit n8n.domain.de, passend zu einem Wildcard-Zertifikat *.domain.de
 
 ## 0.5.2
 - **Let's Encrypt über DNS** (DNS-01) mit Hetzner (neue Cloud-API der Hetzner Console): öffentliche Zertifikate auch für Server, die aus dem Internet nicht erreichbar sind; keine offenen Ports nötig. Formica baut dafür einmalig ein eigenes Caddy-Image mit dem Hetzner-Modul.

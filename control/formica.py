@@ -213,7 +213,7 @@ DEFAULTS = {
         "http_port": 80,
         "https_port": 443,
         "acme_email": "",
-        "sub_domain": "",          # subdomains below this domain (e.g. cpbau.de for *.cpbau.de); empty = below the host
+        "sub_domain": "",          # subdomains below this domain (e.g. domain.de for *.domain.de); empty = below the host
         "acme_challenge": "http",  # http (ports 80/443 open to the internet) | dns (no open port, DNS API)
         "dns_provider": "hetzner",
         "dns_token": "",           # API token of the DNS provider (Hetzner Console, read/write)
