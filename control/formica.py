@@ -268,6 +268,9 @@ DEFAULTS = {
         # requests. With one model they wait in line and push the chat out of
         # its prompt cache: a small model of their own keeps the chat fast.
         "task_model": "",         # empty: the chat model itself
+        # Open WebUI's code interpreter runs Python in the browser (Pyodide): files it writes exist only
+        # there, not on the server. Off: models use "Dateien erzeugen" or Hermes for files.
+        "code_interpreter": False,
         "query_generation": False,
         "title": True,
         "tags": False,
@@ -1052,6 +1055,8 @@ def render_compose(cfg: dict) -> dict:
         "ENABLE_TAGS_GENERATION": "true" if c["tags"] else "false",
         "ENABLE_FOLLOW_UP_GENERATION": "true" if c["follow_ups"] else "false",
         "ENABLE_AUTOCOMPLETE_GENERATION": "true" if c["autocomplete"] else "false",
+        "ENABLE_CODE_INTERPRETER": "true" if c.get("code_interpreter") else "false",
+        "ENABLE_CODE_EXECUTION": "true" if c.get("code_interpreter") else "false",
         "ANONYMIZED_TELEMETRY": "false",
         # Updates come with Formica (tested versions), not from the banner in Open WebUI
         "ENABLE_VERSION_UPDATE_CHECK": "false",

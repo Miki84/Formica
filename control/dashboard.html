@@ -515,6 +515,9 @@
         <div class="row"><span class="lbl">Suchanfragen erzeugen</span>
           <div><label class="switch"><input type="checkbox" id="chat.query_generation"> Das Modell formuliert vor der Dokumentensuche eigene Suchbegriffe</label>
             <div class="hint">Aus: Die Frage selbst wird gesucht. Spart einen kompletten Modellaufruf vor jeder Antwort.</div></div></div>
+        <div class="row"><span class="lbl">Code-Interpreter</span>
+          <div><label class="switch"><input type="checkbox" id="chat.code_interpreter"> Python im Browser ausführen (Code-Interpreter und „Ausführen“ bei Code-Blöcken)</label>
+            <div class="hint">Läuft im Browser des Benutzers, nicht auf dem Server: Dateien, die dabei entstehen, liegen nur in diesem Browser (Datei-Browser in der Chat-Steuerung) und nicht auf anderen Geräten. Aus: Modelle legen Dateien über „Dateien erzeugen“ oder Hermes auf dem Server ab, mit Download-Link im Chat.</div></div></div>
         <div class="row"><span class="lbl">Weitere Nebenaufgaben</span>
           <div style="display:grid;gap:4px">
             <label class="switch"><input type="checkbox" id="chat.title"> Chat-Titel erzeugen</label>

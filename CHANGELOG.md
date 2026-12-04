@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.6.1
+- Neuer Schalter unter Einstellungen → Chat: „Code-Interpreter“ (Python im Browser, Pyodide). Standardmäßig aus, auch für bestehende Installationen: Dateien daraus lagen nur im Browser des Benutzers. Ohne ihn legen Modelle Dateien über „Dateien erzeugen“ oder Hermes auf dem Server ab.
+
 ## 0.6.0
 - **Dokumentvorschau** für Hermes (neuer Baustein, Gotenberg mit LibreOffice, bei Hermes an- und abschaltbar): Word-, Excel-, PowerPoint- und ODF-Dateien von Hermes bekommen im Chat neben dem Download den Link „ansehen“ und öffnen als PDF im Browser. Die PDFs werden je Dateistand eine Woche zwischengespeichert.
 - HTML-Seiten von Hermes (z. B. interaktive Diagramme) öffnen mit „ansehen“ im Browser, abgeschottet: ohne Zugriff auf die Anmeldung bei Open WebUI, ohne Netzwerkzugriffe zurück und ohne Formulare.
