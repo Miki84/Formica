@@ -62,6 +62,11 @@ CONTEXT = ENV("HB_CONTEXT") or ""
 SEARXNG = ENV("HB_SEARXNG") or ""
 HINDSIGHT_URL = (ENV("HB_HINDSIGHT_URL") or "").rstrip("/")  # long-term memory (Hindsight), empty = off
 HINDSIGHT_KEY = ENV("HB_HINDSIGHT_KEY") or ""
+IMAGE_URL = (ENV("HB_IMAGE_URL") or "").rstrip("/")  # Formica's image source (OpenAI images API)
+IMAGE_KEY = ENV("HB_IMAGE_KEY") or ""
+IMAGE_MODEL = ENV("HB_IMAGE_MODEL") or ""
+IMAGES = ENV("HB_IMAGES") or "formica"  # formica: Formica sets Hermes' image tool | own: left alone
+IMAGE_KEY_ENV = "FORMICA_IMAGE_KEY"
 BANK_TEMPLATE = "hermes-{profile}"  # one Hindsight bank per Hermes profile, so per user
 # tools that reach the container's file system: profiles do not sandbox them
 RISKY_TOOLSETS = ["terminal", "code_execution", "file"]
@@ -198,6 +203,23 @@ def model_block() -> dict:
     return out
 
 
+def image_setup(pdir: Path) -> None:
+    """Hermes' image tool on Formica's image source: OpenAI provider with its base URL (MyrmidLM, the local
+    image service or an external API). Without one, Formica's earlier setting is removed again; settings
+    the admin made in Hermes himself stay untouched."""
+    mark = pdir / ".formica-images"
+    if IMAGES == "formica" and IMAGE_URL:
+        yaml_update(pdir / "config.yaml", {"image_gen.provider": "openai", "image_gen.openai.base_url": IMAGE_URL,
+                                           "image_gen.openai.model": IMAGE_MODEL or None,
+                                           "image_gen.openai.key_env": IMAGE_KEY_ENV})
+        env_set(pdir / ".env", {IMAGE_KEY_ENV: IMAGE_KEY or "none"})
+        mark.write_text(IMAGE_URL + "\n")
+    elif mark.exists():
+        yaml_update(pdir / "config.yaml", {"image_gen.provider": None, "image_gen.openai": None})
+        env_set(pdir / ".env", {IMAGE_KEY_ENV: None})
+        mark.unlink()
+
+
 def policy_block(profile_dir: Path, role: str) -> dict:
     full = TERMINAL == "all" or (TERMINAL == "admins" and role == "admin")
     ws = profile_dir / "workspace"
@@ -280,6 +302,7 @@ def create_profile(name: str, role: str) -> str:
     key = secrets.token_hex(24)
     env_set(pdir / ".env", {"API_SERVER_KEY": key})
     yaml_update(pdir / "config.yaml", {**model_block(), **policy_block(pdir, role)})
+    image_setup(pdir)
     return key
 
 
@@ -760,6 +783,7 @@ def init() -> None:
     env_set(HOME / ".env", {"API_SERVER_ENABLED": "true", "API_SERVER_HOST": "0.0.0.0", "API_SERVER_PORT": "8642",
                             "API_SERVER_KEY": HERMES_KEY, "SEARXNG_URL": SEARXNG or None})
     yaml_update(HOME / "config.yaml", {**model_block(), "gateway.multiplex_profiles": True})
+    image_setup(HOME)
     users = read_json(USERS, {})
     STATE.mkdir(parents=True, exist_ok=True)
     if HINDSIGHT_URL:
@@ -774,11 +798,13 @@ def init() -> None:
             if SEARXNG:
                 env_set(pdir / ".env", {"SEARXNG_URL": SEARXNG})
             hindsight_profile(pdir) if HINDSIGHT_URL else hindsight_off(pdir)
+            image_setup(pdir)
     write_json(STATE / "hindsight.json", {"url": HINDSIGHT_URL})
     for p in [HOME / ".env", HOME / "config.yaml", STATE, HOME / "hindsight", HOME / "plugins", HOME / "installs"] \
             + [HOME / "profiles" / r["profile"] for r in users.values()]:
         if p.exists():
             chown_tree(p) if p.is_dir() else (os.lchown(p, HERMES_UID, HERMES_UID) if os.geteuid() == 0 else None)
+    log(f"init: Bilder {IMAGE_URL + ' (' + (IMAGE_MODEL or '-') + ')' if IMAGES == 'formica' and IMAGE_URL else 'eigene Einstellung von Hermes'}")
     log(f"init: Modell {LLM_MODEL or '(unverändert)'}, {len(users)} Benutzerprofile, "
         f"Gedächtnis {'Hindsight ' + HINDSIGHT_URL if HINDSIGHT_URL else 'eingebaut'}")
 

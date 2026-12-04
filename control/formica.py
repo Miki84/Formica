@@ -423,7 +423,7 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 "files": {"keep_days": 7},
                 "images": {"mode": "backend", "api": "openai", "model": "sd15", "size": "", "url": "", "key": "",
                            "ext_model": "", "workflow": "", "nodes": "", "backend_info": {}},
-                "hermes": {"mode": "deploy", "users": "per_user", "model": "", "context": "", "name": "Hermes",
+                "hermes": {"images": "formica", "mode": "deploy", "users": "per_user", "model": "", "context": "", "name": "Hermes",
                            "terminal": "admins", "url": "", "key": "", "mapping": "", "fallback": "deny"},
                 "hindsight": {"mode": "deploy", "model": "", "reranker": "local", "url": "", "key": ""},
                 "genui": {"source": "local", "default_on": True},
@@ -890,6 +890,21 @@ def hindsight_services(cfg: dict) -> dict:
     }
 
 
+def image_api(cfg: dict) -> tuple[str, str, str] | None:
+    """The OpenAI image endpoint of the "Bilder erzeugen" solution (base URL, key, model), for agents.
+    MyrmidLM answers /v1/images/generations also when Open WebUI talks ComfyUI to it."""
+    im = solution_conf(cfg, "images")
+    if not im["enabled"]:
+        return None
+    ims = im["settings"]
+    if ims.get("mode") == "backend":
+        info = ims.get("backend_info") or {}
+        return cfg["backend"]["url"], cfg["backend"]["key"] or "none", info.get("model") or "myrmid"
+    if ims.get("mode") == "external":
+        return normalize_backend_url(ims.get("url", "")), ims.get("key") or "none", ims.get("ext_model") or "dall-e-3"
+    return "http://images:1234/v1", "none", ims.get("model") or "sd15"
+
+
 def hermes_services(cfg: dict, active: list) -> dict:
     """Hermes Agent (official image, one gateway for all profiles), its one-shot setup and
     the bridge from Open WebUI (one profile per user)."""
@@ -907,6 +922,10 @@ def hermes_services(cfg: dict, active: list) -> dict:
     hs_url, hs_key = hindsight_endpoint(cfg)
     if hs_url:
         env.update({"HB_HINDSIGHT_URL": hs_url, "HB_HINDSIGHT_KEY": hs_key})
+    img = image_api(cfg) if hs.get("images", "formica") == "formica" else None
+    if img:  # Hermes' image tool (OpenAI provider) on the same image source as Open WebUI
+        env.update({"HB_IMAGE_URL": img[0], "HB_IMAGE_KEY": img[1], "HB_IMAGE_MODEL": img[2]})
+    env["HB_IMAGES"] = hs.get("images", "formica")
     out = {}
     if deploy:
         env.update({"HB_HERMES_URL": "http://hermes:8642", "HB_HERMES_KEY": s["hermes_key"]})
@@ -3065,6 +3084,8 @@ class Handler(BaseHTTPRequestHandler):
                             st["users"] = ds["users"]
                         if ds.get("terminal") in ("admins", "all", "none"):
                             st["terminal"] = ds["terminal"]
+                        if ds.get("images") in ("formica", "own"):
+                            st["images"] = ds["images"]
                         if ds.get("fallback") in ("deny", "shared"):
                             st["fallback"] = ds["fallback"]
                         for k in ("model", "name", "url", "mapping"):

@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.5.9
+- Hermes malt mit der Bildquelle von „Bilder erzeugen“ (MyrmidLM, lokaler Bilddienst oder externe API): Formica richtet in jedem Hermes-Profil das Bildwerkzeug (OpenAI-Anbieter mit eigener Adresse) ein. Neue Einstellung „Bilder“ bei Hermes: wie in Formica oder Hermes' eigene Einstellung.
+
 ## 0.5.8
 - Hermes: Bilder und Dateien, die Hermes erzeugt, erscheinen jetzt im Chat. Hermes meldet sie als `MEDIA:/pfad`, was Open WebUI beim Streamen nur als Text zeigte. Die Bridge macht daraus ein Bild im Chat bzw. einen Download-Link (signiert, nur Dateien aus dem Profil des jeweiligen Benutzers, keine Schlüsseldateien). Caddy leitet dafür `/formica-hermes/media/` an die Bridge.
 
