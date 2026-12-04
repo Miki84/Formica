@@ -1,5 +1,11 @@
 # Änderungen
 
+## 0.6.2
+- **Werkzeuge wie bei ChatGPT/Claude** (Einstellungen → Chat → Werkzeuge): Websuche und Bilderzeugung sind in jedem neuen Chat eingeschaltet, das Modell entscheidet selbst, wann es sucht oder zeichnet (Standard für alle Modelle ohne eigene Einstellung). Abschaltbar.
+- **Gedächtnis** von Open WebUI als Schalter (Standard an), je Benutzer getrennt.
+- **Start-Skills**: Formica legt sechs deutsche Skills in Open WebUI an (E-Mail geschäftlich, Besprechungsprotokoll, Lastenheft mit User Stories, Entscheidungsvorlage, IT-Anwenderinformation, Excel-Kalkulation), für alle lesbar. Einmalig: danach gehören sie den Admins, Formica überschreibt nichts und stellt gelöschte nicht wieder her.
+- Hermes-Bridge reicht Open WebUIs Werkzeuge nicht an Hermes weiter; Hermes nutzt seine eigenen.
+
 ## 0.6.1
 - Neuer Schalter unter Einstellungen → Chat: „Code-Interpreter“ (Python im Browser, Pyodide). Standardmäßig aus, auch für bestehende Installationen: Dateien daraus lagen nur im Browser des Benutzers. Ohne ihn legen Modelle Dateien über „Dateien erzeugen“ oder Hermes auf dem Server ab.
 

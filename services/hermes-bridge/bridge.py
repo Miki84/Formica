@@ -764,6 +764,9 @@ class Handler(BaseHTTPRequestHandler):
             log(f"Profil: {e}")
             return self._err(500, f"Hermes-Profil konnte nicht angelegt werden: {e}")
         body["model"] = alias(prefix, key)
+        # Hermes brings its own tools; Open WebUI's (web search, memory, skills ...) would only confuse it
+        for k in ("tools", "tool_choice", "parallel_tool_calls"):
+            body.pop(k, None)
         if MODE == "deploy" and isinstance(body.get("messages"), list):
             body["messages"] = [{"role": "system", "content": DELIVERY_HINT}] + body["messages"]
         self._forward(HERMES_URL + prefix + "/v1/chat/completions", key, body, media=prefix)

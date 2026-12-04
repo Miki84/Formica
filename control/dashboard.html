@@ -515,6 +515,13 @@
         <div class="row"><span class="lbl">Suchanfragen erzeugen</span>
           <div><label class="switch"><input type="checkbox" id="chat.query_generation"> Das Modell formuliert vor der Dokumentensuche eigene Suchbegriffe</label>
             <div class="hint">Aus: Die Frage selbst wird gesucht. Spart einen kompletten Modellaufruf vor jeder Antwort.</div></div></div>
+        <div class="row"><span class="lbl">Werkzeuge</span>
+          <div style="display:grid;gap:4px">
+            <label class="switch"><input type="checkbox" id="chat.agentic"> Websuche und Bilderzeugung in jedem neuen Chat eingeschaltet (das Modell entscheidet selbst, wann es sucht oder zeichnet)</label>
+            <label class="switch"><input type="checkbox" id="chat.memories"> Gedächtnis: das Modell merkt sich Dinge über den Benutzer (je Benutzer getrennt, in Open WebUI unter Einstellungen → Personalisierung einsehbar und löschbar)</label>
+            <label class="switch"><input type="checkbox" id="chat.skills"> Start-Skills von Formica anlegen</label>
+            <div class="hint">Das Modell ruft Werkzeuge selbst auf; das braucht ein Modell, das Werkzeugaufrufe gut beherrscht. Recherchen mit mehreren Suchen dauern länger als eine direkte Antwort. Einzelne Modelle lassen sich in Open WebUI (Admin → Modelle) abweichend einstellen; deren Einstellung gilt dann. Hermes nutzt nur seine eigenen Werkzeuge.<br>
+            Start-Skills: E-Mail geschäftlich, Besprechungsprotokoll, Lastenheft mit User Stories, Entscheidungsvorlage, IT-Anwenderinformation, Excel-Kalkulation. Formica legt sie einmal an, für alle lesbar; danach gehören sie den Admins (Arbeitsbereich → Skills) und werden nie überschrieben, gelöschte nicht wiederhergestellt. Das Modell lädt einen passenden Skill selbst, Benutzer können ihn mit <code>$</code> auch direkt wählen.</div></div></div>
         <div class="row"><span class="lbl">Code-Interpreter</span>
           <div><label class="switch"><input type="checkbox" id="chat.code_interpreter"> Python im Browser ausführen (Code-Interpreter und „Ausführen“ bei Code-Blöcken)</label>
             <div class="hint">Läuft im Browser des Benutzers, nicht auf dem Server: Dateien, die dabei entstehen, liegen nur in diesem Browser (Datei-Browser in der Chat-Steuerung) und nicht auf anderen Geräten. Aus: Modelle legen Dateien über „Dateien erzeugen“ oder Hermes auf dem Server ab, mit Download-Link im Chat.</div></div></div>

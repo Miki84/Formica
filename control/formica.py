@@ -271,6 +271,9 @@ DEFAULTS = {
         # Open WebUI's code interpreter runs Python in the browser (Pyodide): files it writes exist only
         # there, not on the server. Off: models use "Dateien erzeugen" or Hermes for files.
         "code_interpreter": False,
+        "agentic": True,          # web search and image tools on by default in every new chat
+        "memories": True,         # Open WebUI's memory per user (model saves and recalls on its own)
+        "skills": True,           # Formica's starter skills (created once, then the admins' to edit)
         "query_generation": False,
         "title": True,
         "tags": False,
@@ -1056,6 +1059,7 @@ def render_compose(cfg: dict) -> dict:
         "ENABLE_FOLLOW_UP_GENERATION": "true" if c["follow_ups"] else "false",
         "ENABLE_AUTOCOMPLETE_GENERATION": "true" if c["autocomplete"] else "false",
         "ENABLE_CODE_INTERPRETER": "true" if c.get("code_interpreter") else "false",
+        "ENABLE_MEMORIES": "true" if c.get("memories", True) else "false",
         "ENABLE_CODE_EXECUTION": "true" if c.get("code_interpreter") else "false",
         "ANONYMIZED_TELEMETRY": "false",
         # Updates come with Formica (tested versions), not from the banner in Open WebUI
@@ -1086,10 +1090,6 @@ def render_compose(cfg: dict) -> dict:
                           "OPENAI_API_KEYS": f"{b['key'] or 'none'};{s['hermes_bridge_key']}",
                           "ENABLE_FORWARD_USER_INFO_HEADERS": "true",
                           "FORWARD_USER_INFO_HEADER_JWT_SECRET": s["hermes_jwt"]})
-    gu = solution_conf(cfg, "genui")
-    if gu["enabled"] and gu["settings"].get("default_on", True):
-        # every model without own tool settings starts with the OpenUI tool switched on
-        webui_env["DEFAULT_MODEL_METADATA"] = json.dumps({"toolIds": [OPENUI["tool_id"]]})
     if "searxng" in active:
         webui_env.update({"ENABLE_WEB_SEARCH": "true", "WEB_SEARCH_ENGINE": "searxng",
                           "SEARXNG_QUERY_URL": "http://searxng:8080/search?q=<query>",
@@ -1127,6 +1127,21 @@ def render_compose(cfg: dict) -> dict:
                               "IMAGES_OPENAI_API_BASE_URL": base, "IMAGES_OPENAI_API_KEY": key,
                               "IMAGE_GENERATION_MODEL": model, "IMAGE_SIZE": size,
                               "ENABLE_IMAGE_PROMPT_GENERATION": "false"})
+    # Defaults for every model without own settings (a model's own settings win). Open WebUI calls
+    # tools natively since 0.12: the model decides when to search, draw, recall or load a skill.
+    meta = {}
+    gu = solution_conf(cfg, "genui")
+    if gu["enabled"] and gu["settings"].get("default_on", True):
+        meta["toolIds"] = [OPENUI["tool_id"]]  # the OpenUI tool switched on
+    if c.get("agentic", True):
+        web = webui_env.get("ENABLE_WEB_SEARCH") == "true"
+        img = webui_env.get("ENABLE_IMAGE_GENERATION") == "true"
+        meta["capabilities"] = {"builtin_tools": True, "web_search": web, "image_generation": img,
+                                "code_interpreter": bool(c.get("code_interpreter"))}
+        # switched on in every new chat: the model may search the web and draw without the user's toggle
+        meta["defaultFeatureIds"] = [f for f, on in (("web_search", web), ("image_generation", img)) if on]
+    if meta:
+        webui_env["DEFAULT_MODEL_METADATA"] = json.dumps(meta)
     if "whisper" in active:
         webui_env.update({"AUDIO_STT_ENGINE": "openai", "AUDIO_STT_OPENAI_API_BASE_URL": "http://whisper:8000/v1",
                           "AUDIO_STT_OPENAI_API_KEY": "none",
@@ -1507,6 +1522,8 @@ def apply_stack(pull: bool = False) -> bool:
     steps.append(caddy_mark)
     if solution_conf(cfg, "genui")["enabled"] or openui_state().get("installed"):
         steps.append(openui_sync)  # the tool lives inside Open WebUI, not in a container of its own
+    if cfg["chat"].get("skills", True):
+        steps.append(skills_sync)
     def done():
         c = load_config()
         c["applied"] = time.strftime("%Y-%m-%d %H:%M")
@@ -1705,6 +1722,87 @@ def openui_sync(log) -> bool:
         log(f"OpenUI: {e}")
         _openui_save_state(error=str(e))
         event(f"OpenUI: {e}", "warn")
+    return True
+
+
+# --------------------------------------------------------------------------
+# Starter skills in Open WebUI
+# --------------------------------------------------------------------------
+# Skills (control/skills/*.md) Formica creates once in Open WebUI, readable for everyone. After that they
+# belong to the admins: Formica never overwrites one and does not bring back one that was deleted.
+
+SKILLS_DIR = HERE / "skills"
+SKILLS_STATE = HOME / "skills.json"
+
+
+def starter_skills() -> list[dict]:
+    out = []
+    for f in sorted(SKILLS_DIR.glob("*.md")):
+        text = f.read_text()
+        meta, body = {}, text
+        if text.startswith("---\n"):
+            head, _, body = text[4:].partition("\n---\n")
+            for line in head.splitlines():
+                k, _, v = line.partition(":")
+                meta[k.strip()] = v.strip()
+        out.append({"id": "formica-" + f.stem, "name": meta.get("name") or f.stem,
+                    "description": meta.get("description", ""), "content": body.strip() + "\n"})
+    return out
+
+
+def skills_state() -> dict:
+    try:
+        return json.loads(SKILLS_STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def owui_admin_token(cfg: dict, log, label: str) -> str | None:
+    """A short-lived admin token for Open WebUI's API, once it answers; None without an admin yet."""
+    for _ in range(60):
+        code, _b = owui_call("-", "GET", "/health", timeout=20)
+        if code == 200:
+            break
+        time.sleep(3)
+    else:
+        raise RuntimeError("Open WebUI antwortet nicht")
+    adm = owui_admin()
+    if not adm:
+        log(f"{label}: In Open WebUI gibt es noch keinen Admin; beim nächsten „Übernehmen“ nach der ersten Anmeldung.")
+        return None
+    return owui_token(cfg, *adm)
+
+
+def skills_sync(log) -> bool:
+    cfg = load_config()
+    st = skills_state()
+    done = set(st.get("installed") or [])
+    todo = [k for k in starter_skills() if k["id"] not in done]
+    if not cfg["chat"].get("skills", True) or not todo:
+        return True
+    try:
+        token = owui_admin_token(cfg, log, "Skills")
+        if not token:
+            return True
+        public = [{"principal_type": "user", "principal_id": "*", "permission": "read"}]
+        for k in todo:
+            code, body = owui_call(token, "GET", f"/api/v1/skills/id/{k['id']}")
+            if code != 200:
+                code, body = owui_call(token, "POST", "/api/v1/skills/create",
+                                       {**k, "is_active": True, "access_grants": public,
+                                        "meta": {"tags": ["formica"]}})
+                if code == 409:  # a skill of that name exists already: the admins' one stays
+                    log(f"Skills: „{k['name']}“ gibt es schon, übersprungen")
+                elif code != 200:
+                    raise RuntimeError(f"{k['name']}: {code} {body[:200]}")
+                else:
+                    log(f"Skills: „{k['name']}“ angelegt")
+            done.add(k["id"])
+        SKILLS_STATE.write_text(json.dumps({"installed": sorted(done), "time": time.strftime("%Y-%m-%d %H:%M")},
+                                           indent=1))
+    except Exception as e:  # noqa: BLE001 - the stack runs without skills; next apply tries again
+        log(f"Skills: {e}")
+        event(f"Skills: {e}", "warn")
     return True
 
 
