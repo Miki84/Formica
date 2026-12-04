@@ -939,7 +939,11 @@ def hermes_services(cfg: dict, active: list) -> dict:
             deps["hindsight"] = {"condition": "service_started"}
         out["hermes"] = {
             "image": IMAGES["hermes"], "restart": "unless-stopped", "command": ["gateway", "run"],
-            "environment": {"SEARXNG_URL": env["HB_SEARXNG"]} if env.get("HB_SEARXNG") else {},
+            # FORMICA_INIT changes with every setting "Hermes einrichten" writes (memory provider,
+            # plugin, model, images): compose then restarts Hermes after it, so Hermes loads them
+            "environment": {**({"SEARXNG_URL": env["HB_SEARXNG"]} if env.get("HB_SEARXNG") else {}),
+                            "FORMICA_INIT": hashlib.sha256(json.dumps(env, sort_keys=True).encode())
+                            .hexdigest()[:16]},
             "depends_on": deps,
             "volumes": ["hermes_data:/opt/data"], "networks": ["formica"]}
         out["hermes-bridge"] = {

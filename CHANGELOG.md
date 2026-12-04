@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.5.12
+- Fehler behoben: Nach Änderungen an Hermes-Einstellungen (z. B. Hindsight einschalten, Bildquelle, Modell) startete Hermes nicht neu und arbeitete mit dem alten Stand weiter; das Hindsight-Plugin wurde so nie geladen. Hermes startet jetzt nach „Hermes einrichten“ neu, sobald sich etwas geändert hat.
+- Hinweis bei Hindsight, wann die Bank eines Benutzers entsteht.
+
 ## 0.5.11
 - Fehler behoben: Nach einem Formica-Update übernahm Caddy neue Weiterleitungen nicht (z. B. `/formica-hermes/media/` für Hermes-Bilder, `/formica-openui/`). Formica merkt sich jetzt, welche Caddy-Konfiguration geladen ist, und startet Caddy neu, sobald sie abweicht.
 
