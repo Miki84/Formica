@@ -118,8 +118,9 @@ IMAGES = {
     "images": "ghcr.io/leejet/stable-diffusion.cpp:master-vulkan",
     "images-model": "curlimages/curl:latest",
     "hermes": "nousresearch/hermes-agent:latest",
-    "hermes-bridge-slim": "python:3.12-slim",
-    "docpreview": "gotenberg/gotenberg:8",  # bridge without a local Hermes (mode connect)
+    "hermes-bridge-slim": "python:3.12-slim",  # bridge without a local Hermes (mode connect)
+    "docpreview": "gotenberg/gotenberg:8",
+    "m365": "formica-m365:local",  # built from services/m365 (npm release, pinned)
     "hindsight": "images.hindsight.ai/hindsight:latest",
     "hindsight-db": "pgvector/pgvector:pg17",
 }
@@ -142,6 +143,7 @@ MODULES = [
     ("hermes-init", "Hermes einrichten", "Schreibt Modell und API-Server in die Hermes-Konfiguration", True),
     ("hermes", "Hermes Agent", "KI-Agent mit Werkzeugen, Gedächtnis und Skills (ein Profil je Benutzer)", True),
     ("hermes-bridge", "Hermes-Bridge", "Verbindet Open WebUI mit Hermes, ordnet jedem Benutzer sein Profil zu", True),
+    ("m365", "Microsoft 365", "MCP-Server für Outlook, Kalender, OneDrive und SharePoint, je Benutzer mit dessen Rechten", True),
     ("docpreview", "Dokumentvorschau", "Gotenberg (LibreOffice): zeigt Word, Excel und PowerPoint von Hermes als PDF an", True),
     ("hindsight-db", "Hindsight-Datenbank", "PostgreSQL mit pgvector für das Langzeitgedächtnis", True),
     ("hindsight", "Hindsight", "Langzeitgedächtnis für Hermes (Fakten, Personen, Zusammenhänge), mit Oberfläche", True),
@@ -167,6 +169,9 @@ CATALOG = [
      "desc": "Langzeitgedächtnis für Hermes: merkt sich Fakten und Zusammenhänge, eine Bank je Benutzer",
      "services": ["hindsight-db", "hindsight"], "web": ("hindsight", 9999),
      "routing": {"type": "port", "port": 9999, "sub": "memory"}},
+    {"id": "m365", "label": "Microsoft 365", "icon": "mail",
+     "desc": "Outlook, Kalender, OneDrive und SharePoint im Chat, nur lesend, jeder Benutzer mit seinen eigenen Rechten",
+     "services": ["m365"]},
     {"id": "genui", "label": "Interaktive Antworten (OpenUI)", "icon": "spark",
      "desc": "Generative UI: Diagramme, Tabellen, Formulare und Karten direkt im Chat (Werkzeug für Open WebUI)",
      "services": []},
@@ -385,6 +390,16 @@ def public_config(cfg: dict) -> dict:
     out["sso"] = dict(cfg["sso"])
     out["sso"]["client_secret_set"] = bool(out["sso"].get("client_secret"))
     out["sso"]["client_secret"] = ""
+    sols = {}
+    for sid, sc in (cfg.get("solutions") or {}).items():  # keys of connected services, the M365 app secret
+        sc = dict(sc or {})
+        st = dict(sc.get("settings") or {})
+        for k in ("key", "client_secret"):
+            if st.get(k):
+                st[k], st[k + "_set"] = "", True
+        sc["settings"] = st
+        sols[sid] = sc
+    out["solutions"] = sols
     return out
 
 
@@ -435,6 +450,9 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                            "terminal": "admins", "url": "", "key": "", "mapping": "", "fallback": "deny"},
                 "hindsight": {"mode": "deploy", "model": "", "reranker": "local", "url": "", "key": ""},
                 "genui": {"source": "local", "default_on": True},
+                # an own Entra app (empty: the one of the user sign-in), read-only areas
+                "m365": {"tenant": "", "client_id": "", "client_secret": "",
+                         "mail": True, "calendar": True, "files": True},
                 }.get(sid, {})
     settings.update(raw.get("settings") or {})
     return {"enabled": bool(cat.get("core") or raw.get("enabled")), "routing": routing, "settings": settings}
@@ -650,6 +668,15 @@ def validate(cfg: dict) -> list[str]:
     for c in custom_solutions(cfg):
         if not re.match(r"^[a-z0-9][a-z0-9_.\-/:@]*$", c.get("image", "")):
             errs.append(f"Eigene Lösung {c['id']}: ungültiges Image")
+    if solution_conf(cfg, "m365")["enabled"]:
+        a = m365_app(cfg)
+        if g["access"] not in ("acme", "cert", "proxy") or not webui_url(cfg).startswith("https://"):
+            errs.append("Microsoft 365: braucht HTTPS mit einem vertrauenswürdigen Zertifikat (Zugriff „Let’s Encrypt“, "
+                        "„eigenes Zertifikat“ oder „hinter eigenem Reverse Proxy“); Entra erlaubt keine andere Umleitung.")
+        if not (a["tenant"] and a["client_id"] and a["client_secret"]):
+            errs.append("Microsoft 365: Tenant, Client-ID und Geheimnis eintragen (eigene App oder die der Anmeldung).")
+        if not m365_areas(cfg):
+            errs.append("Microsoft 365: mindestens einen Bereich (Mail, Kalender, Dateien) wählen.")
     if r["ocr"] not in ("auto", "force", "off"):
         errs.append("Unbekannte OCR-Einstellung.")
     if not (1 <= int(r["top_k"]) <= 50):
@@ -783,6 +810,59 @@ def install_cert(cert_pem: bytes, key_pem: bytes) -> dict:
     return cert_info() or {}
 
 
+# Microsoft 365 through ms-365-mcp-server: Open WebUI is its OAuth client, each user signs in with Entra
+# and every call runs with that user's delegated, read-only Graph permissions. The server is reachable
+# for browsers under M365_PATH next to Open WebUI (sign-in), for Open WebUI internally at m365:3000.
+M365_PATH = "/formica-m365"
+M365_ID = "m365"  # Open WebUI's tool server id; its OAuth client is "mcp:m365"
+M365_TOOLS = {
+    "mail": r"list-mail|get-mail|list-shared-mailbox-attachments|get-shared-mailbox-attachment|get-mailbox-settings",
+    "calendar": r"list-calendar|get-calendar|calendar-view|list-calendars|get-specific-calendar-view",
+    "files": r"list-drives|get-drive|search-onedrive|list-folder-files|sharepoint-site(s)?(-drive|-item|-list|-by-path|$)"
+             r"|search-sharepoint",
+}
+M365_PERMISSIONS = {  # delegated Graph permissions the tools above need (ms-365-mcp-server --list-permissions)
+    "mail": ["Mail.Read", "Mail.Read.Shared", "MailboxSettings.Read"],
+    "calendar": ["Calendars.Read", "Calendars.Read.Shared", "Group.Read.All"],
+    "files": ["Files.Read", "Sites.Read.All"],
+}
+
+
+def m365_app(cfg: dict) -> dict:
+    st = solution_conf(cfg, "m365")["settings"]
+    u = cfg["users"]
+    own = st.get("client_id")
+    return {"tenant": (st.get("tenant") if own else u.get("sso_tenant") or cfg["sso"].get("tenant")) or "",
+            "client_id": own or u.get("sso_client_id") or cfg["sso"].get("client_id") or "",
+            "client_secret": (st.get("client_secret") if own else
+                              u.get("sso_client_secret") or cfg["sso"].get("client_secret")) or ""}
+
+
+def m365_areas(cfg: dict) -> list[str]:
+    st = solution_conf(cfg, "m365")["settings"]
+    return [a for a in ("mail", "calendar", "files") if st.get(a, True)]
+
+
+def m365_redirect(cfg: dict) -> str:
+    return webui_url(cfg) + f"/oauth/clients/mcp:{M365_ID}/callback"
+
+
+M365_STATE = HOME / "m365.json"
+
+
+def m365_state() -> dict:
+    try:
+        return json.loads(M365_STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def m365_key(cfg: dict) -> str:
+    """What the stored OAuth registration in Open WebUI depends on: changes mean registering again."""
+    a = m365_app(cfg)
+    return hashlib.sha256(f"{webui_url(cfg)}|{a['tenant']}|{a['client_id']}".encode()).hexdigest()[:16]
+
+
 def openui_local(cfg: dict) -> bool:
     """Serve the OpenUI renderer from this server (no CDN). Needs HTTPS: the tool only loads https sources."""
     gu = solution_conf(cfg, "genui")
@@ -805,6 +885,13 @@ def render_caddyfile(cfg: dict) -> str:
         # files Hermes made (pictures, documents): the bridge serves them under signed links
         handles.append("handle /formica-hermes/media/* {\n\t\turi strip_prefix /formica-hermes\n"
                        "\t\treverse_proxy hermes-bridge:8650\n\t}")
+    if solution_conf(cfg, "m365")["enabled"]:
+        # sign-in pages of the Microsoft 365 server for the browser, and its OAuth discovery (RFC 8414/9728)
+        handles.append(f"handle {M365_PATH}/* {{\n\t\turi strip_prefix {M365_PATH}\n"
+                       "\t\treverse_proxy m365:3000\n\t}")
+        for wk in ("oauth-authorization-server", "oauth-protected-resource"):
+            handles.append(f"handle /.well-known/{wk}{M365_PATH}* {{\n\t\trewrite * /.well-known/{wk}\n"
+                           "\t\treverse_proxy m365:3000\n\t}")
     if openui_local(cfg):  # renderer of the OpenUI tool, loaded by the chat's sandboxed iframes
         handles.append(f"handle_path {OPENUI['path']}/* {{\n\t\troot * /srv/openui\n"
                        "\t\theader Cache-Control \"public, max-age=86400\"\n"
@@ -1094,12 +1181,25 @@ def render_compose(cfg: dict) -> dict:
         webui_env.update({"ENABLE_WEB_SEARCH": "true", "WEB_SEARCH_ENGINE": "searxng",
                           "SEARXNG_QUERY_URL": "http://searxng:8080/search?q=<query>",
                           "WEB_SEARCH_RESULT_COUNT": "5"})
+    tool_servers = []
     if "files" in active:
-        webui_env["TOOL_SERVER_CONNECTIONS"] = json.dumps([{
+        tool_servers.append({
             "type": "openapi", "url": "http://files:8000", "spec_type": "url", "spec": "", "path": "openapi.json",
             "auth_type": "bearer", "key": s["files_key"], "config": {"enable": True, "access_control": None},
             "info": {"id": "formica-files", "name": "Dateien erzeugen",
-                     "description": "Excel, Word, PDF und CSV erstellen und als Download-Link zurückgeben"}}])
+                     "description": "Excel, Word, PDF und CSV erstellen und als Download-Link zurückgeben"}})
+    m365 = m365_state()
+    if "m365" in active and m365.get("client_info") and m365.get("key") == m365_key(cfg):
+        # registered once by m365_sync (Open WebUI's OAuth client at the server, encrypted with its secret)
+        tool_servers.append({
+            "type": "mcp", "url": "http://m365:3000/mcp", "path": "", "auth_type": "oauth_2.1", "key": "",
+            "config": {"enable": True,
+                       "access_grants": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]},
+            "info": {"id": M365_ID, "name": "Microsoft 365",
+                     "description": "Outlook-Mails, Kalender, OneDrive und SharePoint des angemeldeten Benutzers lesen",
+                     "oauth_client_info": m365["client_info"]}})
+    if tool_servers:
+        webui_env["TOOL_SERVER_CONNECTIONS"] = json.dumps(tool_servers)
     im = solution_conf(cfg, "images")
     if im["enabled"]:
         ims = im["settings"]
@@ -1292,6 +1392,20 @@ def render_compose(cfg: dict) -> dict:
         services["caddy"].update(image=IMAGES["caddy-dns"],
                                  build={"context": str(HOME / "app" / "services" / "caddy-dns")},
                                  environment={"FORMICA_DNS_TOKEN": g.get("dns_token") or ""})
+    if "m365" in active:
+        a = m365_app(cfg)
+        services["m365"] = {
+            "image": IMAGES["m365"], "restart": "unless-stopped", "networks": ["formica"],
+            "build": {"context": str(HOME / "app" / "services" / "m365")},
+            "command": ["--http", "3000", "--org-mode", "--read-only", "--enable-dynamic-registration",
+                        "--public-url", webui_url(cfg) + M365_PATH,
+                        "--enabled-tools", "^(" + "|".join(M365_TOOLS[x] for x in m365_areas(cfg)) + ")"],
+            "environment": {"MS365_MCP_TENANT_ID": a["tenant"], "MS365_MCP_CLIENT_ID": a["client_id"],
+                            "MS365_MCP_CLIENT_SECRET": a["client_secret"],
+                            "MS365_MCP_ALLOWED_REDIRECT_URIS": m365_redirect(cfg)}}
+        if g["access"] in ("acme", "cert"):
+            # Open WebUI reaches the sign-in endpoints under the public name: inside the network that is Caddy
+            services["caddy"]["networks"] = {"formica": {"aliases": [g["host"]]}}
     if "hermes-bridge" in active:
         services.update(hermes_services(cfg, active))
     if "hindsight" in active:
@@ -1513,7 +1627,7 @@ def apply_stack(pull: bool = False) -> bool:
     render(cfg)
     steps = []
     if pull:
-        steps.append(compose_cmd("pull"))
+        steps.append(compose_cmd("pull", "--ignore-buildable"))
     steps.append(compose_cmd("up", "-d", "--remove-orphans", "--build"))
     if caddy_stale():
         # a bind-mounted file: compose does not notice the change by itself. Compared with what Caddy
@@ -1524,6 +1638,8 @@ def apply_stack(pull: bool = False) -> bool:
         steps.append(openui_sync)  # the tool lives inside Open WebUI, not in a container of its own
     if cfg["chat"].get("skills", True):
         steps.append(skills_sync)
+    if solution_conf(cfg, "m365")["enabled"]:
+        steps.append(m365_sync)
     def done():
         c = load_config()
         c["applied"] = time.strftime("%Y-%m-%d %H:%M")
@@ -1722,6 +1838,56 @@ def openui_sync(log) -> bool:
         log(f"OpenUI: {e}")
         _openui_save_state(error=str(e))
         event(f"OpenUI: {e}", "warn")
+    return True
+
+
+# --------------------------------------------------------------------------
+# Microsoft 365: register Open WebUI as OAuth client of the M365 server
+# --------------------------------------------------------------------------
+
+def m365_sync(log) -> bool:
+    """Once per app/address: Open WebUI registers itself at the M365 server (dynamic client registration,
+    what "Register Client" in its admin page does); Formica keeps the result and hands it to Open WebUI
+    as tool server connection, then restarts Open WebUI with it."""
+    cfg = load_config()
+    if not solution_conf(cfg, "m365")["enabled"] or m365_state().get("key") == m365_key(cfg):
+        return True
+    try:
+        token = owui_admin_token(cfg, log, "Microsoft 365")
+        if not token:
+            return True
+        log("Microsoft 365: warte auf den M365-Server")
+        probe = "import urllib.request as u; u.urlopen('http://m365:3000/', timeout=5)"
+        for _ in range(40):
+            p = subprocess.run(compose_cmd("exec", "-T", "open-webui", "python3", "-c", probe),
+                               capture_output=True, text=True, timeout=30)
+            if p.returncode == 0:
+                break
+            time.sleep(3)
+        else:
+            raise RuntimeError("M365-Server antwortet nicht (Logs → Microsoft 365)")
+        code, body = owui_call(token, "POST", "/api/v1/configs/oauth/clients/register?type=mcp",
+                               {"url": "http://m365:3000/mcp", "client_id": M365_ID})
+        info = {}
+        try:
+            info = json.loads(body or "{}")
+        except ValueError:
+            pass
+        if code != 200 or not info.get("oauth_client_info"):
+            raise RuntimeError(f"Anmeldung bei Open WebUI registrieren: {code} {str(info.get('detail') or body)[:300]}"
+                               " (prüfen: Open WebUI erreicht die eigene HTTPS-Adresse?)")
+        M365_STATE.write_text(json.dumps({"key": m365_key(cfg), "client_info": info["oauth_client_info"],
+                                          "time": time.strftime("%Y-%m-%d %H:%M")}, indent=1))
+        render(cfg)
+        code, out = run(compose_cmd("up", "-d", "open-webui"), timeout=300)
+        if code != 0:
+            raise RuntimeError("Open WebUI neu starten: " + out.strip()[-300:])
+        log("Microsoft 365: in Open WebUI eingerichtet. Benutzer verbinden sich im Chat über das Werkzeug-Symbol.")
+        event("Microsoft 365 in Open WebUI eingerichtet")
+    except Exception as e:  # noqa: BLE001 - shown in the job log and the solution card
+        log(f"Microsoft 365: {e}")
+        M365_STATE.write_text(json.dumps({**m365_state(), "error": str(e)}, indent=1))
+        event(f"Microsoft 365: {e}", "warn")
     return True
 
 
@@ -2155,10 +2321,18 @@ def solutions_status(cfg: dict) -> list[dict]:
         out.append({"id": cat["id"], "label": cat["label"], "desc": cat["desc"], "icon": cat["icon"],
                     "core": bool(cat.get("core")), "custom": False, "enabled": sc["enabled"],
                     "routing": sc["routing"] if cat.get("web") else None,
-                    "settings": {**{k: v for k, v in sc["settings"].items() if k != "key"},
+                    "settings": {**{k: (("********" if v else "") if k == "client_secret" else v)
+                                    for k, v in sc["settings"].items() if k != "key"},
                                  **({"key_set": bool(sc["settings"].get("key"))} if "key" in sc["settings"] else {})},
                     "url": webui_url(cfg) if cat["id"] == "chat" else (route_url(cfg, rt) if rt else None),
                     **({"ui_key": cfg["secrets"]["hindsight_ui"]} if cat["id"] == "hindsight" else {}),
+                    **({"m365": {"redirect": m365_redirect(cfg), "public": webui_url(cfg) + M365_PATH,
+                                 "permissions": sorted({p for a in m365_areas(cfg) for p in M365_PERMISSIONS[a]}),
+                                 "ready": m365_state().get("key") == m365_key(cfg),
+                                 "error": "" if m365_state().get("key") == m365_key(cfg) else
+                                 m365_state().get("error", ""),
+                                 "own_app": bool(sc["settings"].get("client_id"))}}
+                       if cat["id"] == "m365" else {}),
                     **({"openui": {**openui_state(), "local": openui_local(cfg), "base": openui_base(cfg),
                                    "https": webui_url(cfg).startswith("https://")}} if cat["id"] == "genui" else {}),
                     "state": ("partial" if cat["id"] == "genui" and sc["enabled"] and
@@ -2948,6 +3122,7 @@ class Handler(BaseHTTPRequestHandler):
                                                       cfg["rag"].get("embedding_key")]
             for sc in (cfg.get("solutions") or {}).values():
                 hidden.append(((sc or {}).get("settings") or {}).get("key"))
+                hidden.append(((sc or {}).get("settings") or {}).get("client_secret"))
             for v in hidden:  # never show passwords in the browser
                 if v and len(str(v)) >= 4:
                     txt = txt.replace(str(v), "•••")
@@ -3258,6 +3433,15 @@ class Handler(BaseHTTPRequestHandler):
                             st["url"] = "http://" + st["url"]
                         if ds.get("key"):
                             st["key"] = str(ds["key"]).strip()
+                    if sid == "m365":
+                        for k in ("tenant", "client_id"):
+                            if k in ds:
+                                st[k] = str(ds[k]).strip()
+                        if ds.get("client_secret") and ds["client_secret"] != "********":
+                            st["client_secret"] = ds["client_secret"].strip()
+                        for k in ("mail", "calendar", "files"):
+                            if k in ds:
+                                st[k] = bool(ds[k])
                     if sid == "genui":
                         if ds.get("source") in ("local", "cdn"):
                             st["source"] = ds["source"]

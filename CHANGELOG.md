@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.7.0
+- **Microsoft 365** (neue Lösung): Outlook-Mails, Kalender, OneDrive und SharePoint im Chat, nur lesend. Jeder Benutzer verbindet sich einmal mit seinem Microsoft-Konto und arbeitet mit seinen eigenen, delegierten Rechten (ms-365-mcp-server, MIT, als MCP-Server in Open WebUI). Bereiche einzeln wählbar; Formica zeigt Umleitungs-URI und die nötigen Graph-Berechtigungen für die Entra-App, registriert Open WebUI beim Server und richtet die Verbindung ein. Braucht HTTPS mit vertrauenswürdigem Zertifikat.
+- Geheimnisse von Lösungen (Schlüssel, Client-Geheimnis) gehen nicht mehr an den Browser.
+- „Images aktualisieren“ überspringt selbst gebaute Images.
+
 ## 0.6.2
 - **Werkzeuge wie bei ChatGPT/Claude** (Einstellungen → Chat → Werkzeuge): Websuche und Bilderzeugung sind in jedem neuen Chat eingeschaltet, das Modell entscheidet selbst, wann es sucht oder zeichnet (Standard für alle Modelle ohne eigene Einstellung). Abschaltbar.
 - **Gedächtnis** von Open WebUI als Schalter (Standard an), je Benutzer getrennt.
