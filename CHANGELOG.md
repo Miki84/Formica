@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.5.10
+- Hermes-Bridge protokolliert, welche Dateien sie in den Chat stellt, welche sie nicht freigibt und warum ein Abruf scheitert (Logs → Hermes-Bridge).
+
 ## 0.5.9
 - Hermes malt mit der Bildquelle von „Bilder erzeugen“ (MyrmidLM, lokaler Bilddienst oder externe API): Formica richtet in jedem Hermes-Profil das Bildwerkzeug (OpenAI-Anbieter mit eigener Adresse) ein. Neue Einstellung „Bilder“ bei Hermes: wie in Formica oder Hermes' eigene Einstellung.
 

@@ -500,7 +500,9 @@ def media_unsign(tok: str) -> str:
 def media_link(raw: str, prefix: str) -> str | None:
     path = Path(raw.rstrip(".,;:!?"))
     if not media_ok(path, prefix):
+        log(f"Datei nicht freigegeben (fehlt, zu groß, gesperrt oder außerhalb des Profils {prefix or 'Standard'}): {path}")
         return None
+    log(f"Datei im Chat: {path}")
     real = str(path.resolve())
     name = path.name
     url = f"{MEDIA_PREFIX}/media/{media_sign(real)}/{urllib.parse.quote(name)}"
@@ -628,6 +630,7 @@ class Handler(BaseHTTPRequestHandler):
         parts = path.split("/")
         real = media_unsign(parts[2]) if len(parts) >= 3 else ""
         if not real or not Path(real).is_file():
+            log(f"Abruf abgelehnt: {'Signatur ungültig' if not real else 'Datei fehlt: ' + real}")
             return self._err(404, "Datei nicht (mehr) vorhanden")
         p = Path(real)
         ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
