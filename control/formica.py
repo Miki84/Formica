@@ -1451,18 +1451,38 @@ class Job:
 JOB = Job()
 
 
+CADDY_MARK = HOME / "caddy-loaded.sha256"
+
+
+def _caddy_hash() -> str:
+    f = STACK / "caddy" / "Caddyfile"
+    return hashlib.sha256(f.read_bytes()).hexdigest() if f.exists() else ""
+
+
+def caddy_stale() -> bool:
+    try:
+        return CADDY_MARK.read_text().strip() != _caddy_hash()
+    except OSError:
+        return True  # unknown (before 0.5.11): restart once
+
+
+def caddy_mark(log) -> bool:
+    CADDY_MARK.write_text(_caddy_hash() + "\n")
+    return True
+
+
 def apply_stack(pull: bool = False) -> bool:
     cfg = load_config()
-    caddyfile = STACK / "caddy" / "Caddyfile"
-    before = caddyfile.read_text() if caddyfile.exists() else None
     render(cfg)
     steps = []
     if pull:
         steps.append(compose_cmd("pull"))
     steps.append(compose_cmd("up", "-d", "--remove-orphans", "--build"))
-    if before is not None and before != caddyfile.read_text():
-        # a bind-mounted file: compose does not notice the change by itself
+    if caddy_stale():
+        # a bind-mounted file: compose does not notice the change by itself. Compared with what Caddy
+        # last loaded, not with the file before rendering: a Formica update renders on start already.
         steps.append(compose_cmd("restart", "caddy"))
+    steps.append(caddy_mark)
     if solution_conf(cfg, "genui")["enabled"] or openui_state().get("installed"):
         steps.append(openui_sync)  # the tool lives inside Open WebUI, not in a container of its own
     def done():
@@ -3223,7 +3243,7 @@ def serve() -> None:
     before = compose.read_text() if compose.exists() else None
     if before is not None or not needs_setup(cfg):
         render(cfg)  # a new Formica version may write the files differently
-    if before is not None and cfg.get("applied") and compose.read_text() != before:
+    if before is not None and cfg.get("applied") and (compose.read_text() != before or caddy_stale()):
         log("Neue Formica-Version: Dienste werden mit den neuen Einstellungen gestartet")
         apply_stack()
     threading.Thread(target=check_update, daemon=True).start()

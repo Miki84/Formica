@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.5.11
+- Fehler behoben: Nach einem Formica-Update übernahm Caddy neue Weiterleitungen nicht (z. B. `/formica-hermes/media/` für Hermes-Bilder, `/formica-openui/`). Formica merkt sich jetzt, welche Caddy-Konfiguration geladen ist, und startet Caddy neu, sobald sie abweicht.
+
 ## 0.5.10
 - Hermes-Bridge protokolliert, welche Dateien sie in den Chat stellt, welche sie nicht freigibt und warum ein Abruf scheitert (Logs → Hermes-Bridge).
 
