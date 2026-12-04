@@ -27,6 +27,7 @@ import hashlib
 import hmac
 import http.client
 import json
+import mimetypes
 import os
 import re
 import secrets
@@ -67,6 +68,11 @@ RISKY_TOOLSETS = ["terminal", "code_execution", "file"]
 RESERVED = {"hermes", "default", "test", "tmp", "root", "sudo"}
 LOCK = threading.Lock()
 _alias_cache: dict = {}
+# Files Hermes makes (images, documents) reach the chat as a MEDIA:<path> tag. The bridge turns the tag into a
+# link under this prefix; Caddy passes /formica-hermes/* of the Open WebUI site to the bridge.
+MEDIA_PREFIX = (ENV("HB_MEDIA_PREFIX") or "/formica-hermes").rstrip("/")
+MEDIA_MAX = 200 * 1024 * 1024
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"}
 
 
 def log(msg: str) -> None:
@@ -413,6 +419,153 @@ def is_task(body: dict) -> bool:
     return isinstance(c, str) and c.lstrip().startswith("### Task:")
 
 
+# ---------------------------------------------------------------------------
+# files: MEDIA:<path> tags become links the browser can open
+# ---------------------------------------------------------------------------
+# Hermes resolves the tags only in non-streamed answers, and then only images up to 5 MB, inlined as base64.
+# Open WebUI streams, so the tag arrives as text. The bridge rewrites it: images as a picture in the chat,
+# other files as a download link. The link carries the path and an HMAC over it (no state, no guessing); the
+# bridge serves only files inside the profile the answer came from, never secrets.
+
+MEDIA_RE = re.compile(r"""MEDIA:\s*([`"']?)(/[^\s`"'<>)\]]+)\1""", re.IGNORECASE)
+SECRET_NAMES = {"auth.json", "users.json", "config.yaml", "config.json", ".netrc", "id_rsa", "id_ed25519"}
+
+
+def media_roots(prefix: str) -> list[Path]:
+    if prefix.startswith("/p/"):
+        return [HOME / "profiles" / prefix[3:]]
+    return [HOME]  # one shared profile: the default one (not the others, not Formica's state; see media_ok)
+
+
+def media_ok(path: Path, prefix: str) -> bool:
+    try:
+        real = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return False
+    if not real.is_file() or real.stat().st_size > MEDIA_MAX:
+        return False
+    name = real.name.lower()
+    if name in SECRET_NAMES or name.startswith(".env") or real.suffix.lower() in (".key", ".pem", ".p12", ".pfx"):
+        return False
+    for root in media_roots(prefix):
+        root = root.resolve()
+        if real == root or root not in real.parents:
+            continue
+        rel = real.relative_to(root).parts
+        if not prefix and rel and rel[0] in ("profiles", "formica"):
+            continue
+        return True
+    return False
+
+
+def media_sign(real: str) -> str:
+    p = base64.urlsafe_b64encode(real.encode()).rstrip(b"=").decode()
+    mac = base64.urlsafe_b64encode(hmac.new(KEY.encode(), real.encode(), hashlib.sha256).digest()[:18]).decode()
+    return f"{p}.{mac}"
+
+
+def media_unsign(tok: str) -> str:
+    p, _, mac = tok.partition(".")
+    try:
+        real = base64.urlsafe_b64decode(p + "=" * (-len(p) % 4)).decode()
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    want = base64.urlsafe_b64encode(hmac.new(KEY.encode(), real.encode(), hashlib.sha256).digest()[:18]).decode()
+    return real if KEY and hmac.compare_digest(mac.encode(), want.encode()) else ""
+
+
+def media_link(raw: str, prefix: str) -> str | None:
+    path = Path(raw.rstrip(".,;:!?"))
+    if not media_ok(path, prefix):
+        return None
+    real = str(path.resolve())
+    name = path.name
+    url = f"{MEDIA_PREFIX}/media/{media_sign(real)}/{urllib.parse.quote(name)}"
+    label = name.replace("[", "(").replace("]", ")")
+    return f"\n\n![{label}]({url})\n\n" if path.suffix.lower() in IMAGE_EXT else f"[{label}]({url})"
+
+
+def rewrite_media(text: str, prefix: str) -> str:
+    if "media:" not in text.lower():
+        return text
+    return MEDIA_RE.sub(lambda m: media_link(m.group(2), prefix) or m.group(0), text)
+
+
+def media_hold(text: str) -> int:
+    """Where a MEDIA tag may still be arriving (index to hold back from), else len(text)."""
+    low = text.lower()
+    i = low.rfind("media:")
+    if i >= 0 and not re.search(r"\s", text[i + 6:].lstrip(" `\"'")) and \
+            (len(text[i + 6:].strip(" `\"'")) == 0 or text[i + 6:].lstrip(" `\"'").startswith("/")):
+        return i
+    for n in range(5, 0, -1):  # "M", "ME", ... "MEDIA" at the very end
+        if low.endswith("media:"[:n]):
+            return len(text) - n
+    return len(text)
+
+
+class SSERewriter:
+    """Rewrites the content deltas of an OpenAI chat stream (events separated by a blank line), holding back
+    a tag that is split over chunks until it is complete."""
+
+    def __init__(self, prefix: str):
+        self.prefix = prefix
+        self.buf = b""
+        self.pending = ""
+        self.template = None
+
+    def _flush_event(self) -> bytes:
+        if not self.pending:
+            return b""
+        out = rewrite_media(self.pending, self.prefix)
+        self.pending = ""
+        t = dict(self.template or {"object": "chat.completion.chunk"})
+        t["choices"] = [{"index": 0, "delta": {"content": out}, "finish_reason": None}]
+        return b"data: " + json.dumps(t, ensure_ascii=False).encode() + b"\n\n"
+
+    def _event(self, ev: bytes) -> bytes:
+        lines = ev.split(b"\n")
+        data = [ln for ln in lines if ln.startswith(b"data:")]
+        if len(data) != 1:
+            return ev + b"\n\n"
+        payload = data[0][5:].strip()
+        if payload == b"[DONE]":
+            return self._flush_event() + ev + b"\n\n"
+        try:
+            obj = json.loads(payload)
+            choice = (obj.get("choices") or [None])[0]
+        except (ValueError, AttributeError, IndexError):
+            return ev + b"\n\n"
+        if not isinstance(choice, dict):
+            return ev + b"\n\n"
+        self.template = {k: v for k, v in obj.items() if k not in ("choices", "usage")}
+        delta = choice.get("delta") or {}
+        content = delta.get("content")
+        if isinstance(content, str):
+            text = self.pending + content
+            cut = media_hold(text)
+            self.pending = text[cut:]
+            delta["content"] = rewrite_media(text[:cut], self.prefix)
+        head = self._flush_event() if choice.get("finish_reason") else b""
+        if isinstance(content, str) and not delta["content"] and len(delta) == 1 and not choice.get("finish_reason"):
+            return b""  # everything held back for now
+        new = b"data: " + json.dumps(obj, ensure_ascii=False).encode()
+        return head + b"\n".join(new if ln.startswith(b"data:") else ln for ln in lines) + b"\n\n"
+
+    def feed(self, chunk: bytes) -> bytes:
+        self.buf += chunk.replace(b"\r\n", b"\n")
+        out = []
+        while b"\n\n" in self.buf:
+            ev, self.buf = self.buf.split(b"\n\n", 1)
+            out.append(self._event(ev) if ev.strip() else b"")
+        return b"".join(out)
+
+    def close(self) -> bytes:
+        tail = self._event(self.buf.rstrip(b"\n")) if self.buf.strip() else b""
+        self.buf = b""
+        return self._flush_event() + tail
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "formica-hermes-bridge"
@@ -439,12 +592,39 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0].rstrip("/")
         if path == "/health":
             return self._json(200, {"ok": True})
+        if path.startswith("/media/"):
+            return self._media(path)
         if not self._auth():
             return self._err(401, "invalid api key")
         if path in ("/v1/models", "/models"):
             return self._json(200, {"object": "list", "data": [
                 {"id": MODEL_NAME, "object": "model", "created": 0, "owned_by": "hermes"}]})
         self._err(404, "not found")
+
+    def _media(self, path: str) -> None:
+        parts = path.split("/")
+        real = media_unsign(parts[2]) if len(parts) >= 3 else ""
+        if not real or not Path(real).is_file():
+            return self._err(404, "Datei nicht (mehr) vorhanden")
+        p = Path(real)
+        ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
+        inline = ctype.startswith("image/") or ctype in ("application/pdf", "text/plain")
+        size = p.stat().st_size
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(size))
+        self.send_header("Content-Disposition", ("inline" if inline else "attachment")
+                         + "; filename*=UTF-8''" + urllib.parse.quote(p.name))
+        self.send_header("Cache-Control", "private, max-age=86400")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        if ctype == "image/svg+xml":
+            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+        self.end_headers()
+        try:
+            with p.open("rb") as f:
+                shutil.copyfileobj(f, self.wfile, 65536)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
 
     def do_POST(self):
         path = self.path.split("?", 1)[0].rstrip("/")
@@ -470,9 +650,9 @@ class Handler(BaseHTTPRequestHandler):
             log(f"Profil: {e}")
             return self._err(500, f"Hermes-Profil konnte nicht angelegt werden: {e}")
         body["model"] = alias(prefix, key)
-        self._forward(HERMES_URL + prefix + "/v1/chat/completions", key, body)
+        self._forward(HERMES_URL + prefix + "/v1/chat/completions", key, body, media=prefix)
 
-    def _forward(self, url: str, key: str, body: dict) -> None:
+    def _forward(self, url: str, key: str, body: dict, media: str | None = None) -> None:
         u = urllib.parse.urlsplit(url)
         conn_cls = http.client.HTTPSConnection if u.scheme == "https" else http.client.HTTPConnection
         conn = conn_cls(u.hostname, u.port or (443 if u.scheme == "https" else 80), timeout=1800)
@@ -484,19 +664,46 @@ class Handler(BaseHTTPRequestHandler):
                 r = conn.getresponse()
             except OSError as e:
                 return self._err(502, f"Hermes nicht erreichbar ({u.hostname}): {e}")
+            ctype = r.getheader("Content-Type") or ""
+            # files Hermes made: only where the bridge can read them (deployed here, same volume)
+            local = media is not None and MODE == "deploy" and r.status == 200
+            if local and "json" in ctype:
+                raw = r.read()
+                try:
+                    obj = json.loads(raw)
+                    for ch in obj.get("choices") or []:
+                        msg = ch.get("message") or {}
+                        if isinstance(msg.get("content"), str):
+                            msg["content"] = rewrite_media(msg["content"], media)
+                    raw = json.dumps(obj, ensure_ascii=False).encode()
+                except (ValueError, AttributeError):
+                    pass
+                self.send_response(r.status)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            sse = SSERewriter(media) if local and "event-stream" in ctype else None
             self.send_response(r.status)
             for k, v in r.getheaders():
                 if k.lower() in ("content-type", "cache-control", "x-hermes-session-id"):
                     self.send_header(k, v)
             self.send_header("Transfer-Encoding", "chunked")
             self.end_headers()
+
+            def put(data: bytes) -> None:
+                if data:
+                    self.wfile.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
+                    self.wfile.flush()
             try:
                 while True:
                     chunk = r.read1(65536)
                     if not chunk:
                         break
-                    self.wfile.write(f"{len(chunk):x}\r\n".encode() + chunk + b"\r\n")
-                    self.wfile.flush()
+                    put(sse.feed(chunk) if sse else chunk)
+                if sse:
+                    put(sse.close())
                 self.wfile.write(b"0\r\n\r\n")
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True

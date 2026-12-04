@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.5.8
+- Hermes: Bilder und Dateien, die Hermes erzeugt, erscheinen jetzt im Chat. Hermes meldet sie als `MEDIA:/pfad`, was Open WebUI beim Streamen nur als Text zeigte. Die Bridge macht daraus ein Bild im Chat bzw. einen Download-Link (signiert, nur Dateien aus dem Profil des jeweiligen Benutzers, keine Schlüsseldateien). Caddy leitet dafür `/formica-hermes/media/` an die Bridge.
+
 ## 0.5.7
 - „Start“ bei Lösungen und Diensten legt fehlende Container jetzt an, statt mit Meldungen wie „missing dependency hermes-init“ abzubrechen.
 

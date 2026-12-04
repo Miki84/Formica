@@ -789,6 +789,11 @@ def render_caddyfile(cfg: dict) -> str:
     handles = []
     if "files" in enabled_services(cfg):  # downloads of "Dateien erzeugen"
         handles.append("handle_path /formica-files/* {\n\t\treverse_proxy files:8000\n\t}")
+    hm = solution_conf(cfg, "hermes")
+    if hm["enabled"] and hm["settings"].get("mode", "deploy") == "deploy":
+        # files Hermes made (pictures, documents): the bridge serves them under signed links
+        handles.append("handle /formica-hermes/media/* {\n\t\turi strip_prefix /formica-hermes\n"
+                       "\t\treverse_proxy hermes-bridge:8650\n\t}")
     if openui_local(cfg):  # renderer of the OpenUI tool, loaded by the chat's sandboxed iframes
         handles.append(f"handle_path {OPENUI['path']}/* {{\n\t\troot * /srv/openui\n"
                        "\t\theader Cache-Control \"public, max-age=86400\"\n"
