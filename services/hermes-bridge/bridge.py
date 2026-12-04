@@ -77,6 +77,14 @@ _alias_cache: dict = {}
 # link under this prefix; Caddy passes /formica-hermes/* of the Open WebUI site to the bridge.
 MEDIA_PREFIX = (ENV("HB_MEDIA_PREFIX") or "/formica-hermes").rstrip("/")
 MEDIA_MAX = 200 * 1024 * 1024
+# Hermes' own hint for API clients says: plain text, images only up to 5 MB, other files as a bare path.
+# Behind Formica the client is Open WebUI and the bridge delivers any file, so this replaces that hint.
+DELIVERY_HINT = (
+    "Rendering note from the chat front end (Open WebUI via Formica): Markdown IS rendered here (headings, "
+    "lists, tables, code blocks are fine). Every file you create for the user (documents, spreadsheets, "
+    "images, diagrams, archives, any type and size) is delivered by writing MEDIA:/absolute/path/to/file on its "
+    "own line in your final answer: images appear inline, all other files as a download link. Do this for each "
+    "deliverable instead of only naming its path, and mention it once, not in code blocks.")
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"}
 
 
@@ -676,6 +684,8 @@ class Handler(BaseHTTPRequestHandler):
             log(f"Profil: {e}")
             return self._err(500, f"Hermes-Profil konnte nicht angelegt werden: {e}")
         body["model"] = alias(prefix, key)
+        if MODE == "deploy" and isinstance(body.get("messages"), list):
+            body["messages"] = [{"role": "system", "content": DELIVERY_HINT}] + body["messages"]
         self._forward(HERMES_URL + prefix + "/v1/chat/completions", key, body, media=prefix)
 
     def _forward(self, url: str, key: str, body: dict, media: str | None = None) -> None:

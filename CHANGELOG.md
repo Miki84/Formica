@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.5.13
+- Hermes liefert erzeugte Dateien jeder Art (Word, Excel, PDF, HTML, Bilder) als Download bzw. Bild im Chat. Die Bridge sagt Hermes dazu, dass Open WebUI Markdown darstellt und Dateien per `MEDIA:`-Angabe ausgeliefert werden; Hermes' eigener Hinweis für API-Clients (nur Text, nur Bilder bis 5 MB, sonst Pfad nennen) passte nicht.
+
 ## 0.5.12
 - Fehler behoben: Nach Änderungen an Hermes-Einstellungen (z. B. Hindsight einschalten, Bildquelle, Modell) startete Hermes nicht neu und arbeitete mit dem alten Stand weiter; das Hindsight-Plugin wurde so nie geladen. Hermes startet jetzt nach „Hermes einrichten“ neu, sobald sich etwas geändert hat.
 - Hinweis bei Hindsight, wann die Bank eines Benutzers entsteht.
