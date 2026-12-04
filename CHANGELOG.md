@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.5.14
+- Hermes-Bridge macht auch bloße Dateipfade aus Hermes' Daten zu Download-Links bzw. Bildern, wenn die Datei im Profil des Benutzers liegt. Hermes nennt Word-, Excel- oder HTML-Dateien oft nur per Pfad, statt sie mit `MEDIA:` auszuliefern.
+
 ## 0.5.13
 - Hermes liefert erzeugte Dateien jeder Art (Word, Excel, PDF, HTML, Bilder) als Download bzw. Bild im Chat. Die Bridge sagt Hermes dazu, dass Open WebUI Markdown darstellt und Dateien per `MEDIA:`-Angabe ausgeliefert werden; Hermes' eigener Hinweis für API-Clients (nur Text, nur Bilder bis 5 MB, sonst Pfad nennen) passte nicht.
 

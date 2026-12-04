@@ -505,10 +505,13 @@ def media_unsign(tok: str) -> str:
     return real if KEY and hmac.compare_digest(mac.encode(), want.encode()) else ""
 
 
-def media_link(raw: str, prefix: str) -> str | None:
+def media_link(raw: str, prefix: str, quiet: bool = False) -> str | None:
     path = Path(raw.rstrip(".,;:!?"))
+    if quiet and not path.is_file():
+        return None  # a folder or a path that is only mentioned: stays text
     if not media_ok(path, prefix):
-        log(f"Datei nicht freigegeben (fehlt, zu groß, gesperrt oder außerhalb des Profils {prefix or 'Standard'}): {path}")
+        if not quiet:
+            log(f"Datei nicht freigegeben (fehlt, zu groß, gesperrt oder außerhalb des Profils {prefix or 'Standard'}): {path}")
         return None
     log(f"Datei im Chat: {path}")
     real = str(path.resolve())
@@ -518,10 +521,17 @@ def media_link(raw: str, prefix: str) -> str | None:
     return f"\n\n![{label}]({url})\n\n" if path.suffix.lower() in IMAGE_EXT else f"[{label}]({url})"
 
 
+# Hermes often just names the path of a file it made (its own hint for API clients tells it to). A bare
+# path inside Hermes' data that the user may have becomes a link as well.
+PATH_RE = re.compile(r"""`?(%s/[^\s`"'<>()\[\]]+)`?""" % re.escape(str(HOME)))
+
+
 def rewrite_media(text: str, prefix: str) -> str:
-    if "media:" not in text.lower():
-        return text
-    return MEDIA_RE.sub(lambda m: media_link(m.group(2), prefix) or m.group(0), text)
+    if "media:" in text.lower():
+        text = MEDIA_RE.sub(lambda m: media_link(m.group(2), prefix) or m.group(0), text)
+    if str(HOME) + "/" in text:
+        text = PATH_RE.sub(lambda m: (media_link(m.group(1), prefix, quiet=True) or m.group(0)).strip(), text)
+    return text
 
 
 def media_hold(text: str) -> int:
@@ -531,6 +541,11 @@ def media_hold(text: str) -> int:
     if i >= 0 and not re.search(r"\s", text[i + 6:].lstrip(" `\"'")) and \
             (len(text[i + 6:].strip(" `\"'")) == 0 or text[i + 6:].lstrip(" `\"'").startswith("/")):
         return i
+    home = str(HOME) + "/"
+    j = max(text.rfind(" "), text.rfind("\n"), text.rfind("\t")) + 1
+    tail = text[j:].lstrip("`")
+    if tail.startswith("/") and (tail.startswith(home) or home.startswith(tail)):
+        return j  # a path of Hermes' data may still be arriving
     for n in range(5, 0, -1):  # "M", "ME", ... "MEDIA" at the very end
         if low.endswith("media:"[:n]):
             return len(text) - n
