@@ -3028,7 +3028,10 @@ class Handler(BaseHTTPRequestHandler):
             if not sol or not sol["enabled"]:
                 return self._json(404, {"error": "Lösung nicht aktiv"})
             names = [x["name"] for x in sol["members"] if not (sid == "chat" and x["name"] == "caddy" and action == "stop")]
-            code, out = run(compose_cmd(action, *names), timeout=180)
+            # "start" also creates missing containers (switched on but never brought up, or removed);
+            # plain "compose start" fails on those, e.g. "missing dependency hermes-init"
+            code, out = run(compose_cmd("up", "-d", "--no-recreate", *names) if action == "start"
+                            else compose_cmd(action, *names), timeout=600 if action == "start" else 180)
             event(f"Lösung {sol['label']}: {ACTION_DE[action]}" + ("" if code == 0 else " fehlgeschlagen"),
                   "info" if code == 0 else "error")
             return self._json(200 if code == 0 else 500, {"ok": code == 0, "output": out})
@@ -3178,7 +3181,8 @@ class Handler(BaseHTTPRequestHandler):
             name, action = m.groups()
             if name not in all_service_names(load_config()):
                 return self._json(404, {"error": "Unbekannter Dienst"})
-            code, out = run(compose_cmd(action, name), timeout=120)
+            code, out = run(compose_cmd("up", "-d", "--no-recreate", name) if action == "start"
+                            else compose_cmd(action, name), timeout=600 if action == "start" else 120)
             event(f"Dienst {name}: {ACTION_DE[action]}" + ("" if code == 0 else " fehlgeschlagen"),
                   "info" if code == 0 else "error")
             return self._json(200 if code == 0 else 500, {"ok": code == 0, "output": out})

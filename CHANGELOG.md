@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.5.7
+- „Start“ bei Lösungen und Diensten legt fehlende Container jetzt an, statt mit Meldungen wie „missing dependency hermes-init“ abzubrechen.
+
 ## 0.5.6
 - Beispiele und Platzhalter in der Oberfläche einheitlich mit domain.de
 
