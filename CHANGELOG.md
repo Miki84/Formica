@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.6.0
+- **Dokumentvorschau** für Hermes (neuer Baustein, Gotenberg mit LibreOffice, bei Hermes an- und abschaltbar): Word-, Excel-, PowerPoint- und ODF-Dateien von Hermes bekommen im Chat neben dem Download den Link „ansehen“ und öffnen als PDF im Browser. Die PDFs werden je Dateistand eine Woche zwischengespeichert.
+- HTML-Seiten von Hermes (z. B. interaktive Diagramme) öffnen mit „ansehen“ im Browser, abgeschottet: ohne Zugriff auf die Anmeldung bei Open WebUI, ohne Netzwerkzugriffe zurück und ohne Formulare.
+- Hermes kann über die Dokumentvorschau auch echte PDF-Dateien erzeugen (für Benutzer mit Terminal-Freigabe).
+
 ## 0.5.14
 - Hermes-Bridge macht auch bloße Dateipfade aus Hermes' Daten zu Download-Links bzw. Bildern, wenn die Datei im Profil des Benutzers liegt. Hermes nennt Word-, Excel- oder HTML-Dateien oft nur per Pfad, statt sie mit `MEDIA:` auszuliefern.
 

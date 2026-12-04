@@ -36,7 +36,9 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.parse
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -76,6 +78,9 @@ _alias_cache: dict = {}
 # Files Hermes makes (images, documents) reach the chat as a MEDIA:<path> tag. The bridge turns the tag into a
 # link under this prefix; Caddy passes /formica-hermes/* of the Open WebUI site to the bridge.
 MEDIA_PREFIX = (ENV("HB_MEDIA_PREFIX") or "/formica-hermes").rstrip("/")
+PREVIEW_URL = (ENV("HB_PREVIEW_URL") or "").rstrip("/")  # Gotenberg (LibreOffice), office files -> PDF
+OFFICE_EXT = {".docx", ".doc", ".odt", ".rtf", ".xlsx", ".xls", ".ods", ".csv", ".pptx", ".ppt", ".odp"}
+HTML_EXT = {".html", ".htm"}
 MEDIA_MAX = 200 * 1024 * 1024
 # Hermes' own hint for API clients says: plain text, images only up to 5 MB, other files as a bare path.
 # Behind Formica the client is Open WebUI and the bridge delivers any file, so this replaces that hint.
@@ -84,7 +89,9 @@ DELIVERY_HINT = (
     "lists, tables, code blocks are fine). Every file you create for the user (documents, spreadsheets, "
     "images, diagrams, archives, any type and size) is delivered by writing MEDIA:/absolute/path/to/file on its "
     "own line in your final answer: images appear inline, all other files as a download link. Do this for each "
-    "deliverable instead of only naming its path, and mention it once, not in code blocks.")
+    "deliverable instead of only naming its path, and mention it once, not in code blocks."
+    + (" Office documents get a view link as PDF automatically. If the user wants a real PDF file, convert with: "
+       f"curl -sf -F files=@IN.docx {PREVIEW_URL}/forms/libreoffice/convert -o OUT.pdf" if PREVIEW_URL else ""))
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"}
 
 
@@ -518,7 +525,12 @@ def media_link(raw: str, prefix: str, quiet: bool = False) -> str | None:
     name = path.name
     url = f"{MEDIA_PREFIX}/media/{media_sign(real)}/{urllib.parse.quote(name)}"
     label = name.replace("[", "(").replace("]", ")")
-    return f"\n\n![{label}]({url})\n\n" if path.suffix.lower() in IMAGE_EXT else f"[{label}]({url})"
+    ext = path.suffix.lower()
+    if ext in IMAGE_EXT:
+        return f"\n\n![{label}]({url})\n\n"
+    if ext in HTML_EXT or (ext in OFFICE_EXT and PREVIEW_URL):
+        return f"[{label}]({url}) ([ansehen]({url}?view=1))"
+    return f"[{label}]({url})"
 
 
 # Hermes often just names the path of a file it made (its own hint for API clients tells it to). A bare
@@ -614,6 +626,43 @@ class SSERewriter:
         return self._flush_event() + tail
 
 
+PREVIEW_DIR = HOME / "formica" / "preview"
+
+
+def office_pdf(src: Path) -> Path:
+    """The file as PDF from Gotenberg, cached per content version (path, size, time) for a week."""
+    st = src.stat()
+    key = hashlib.sha256(f"{src}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:24]
+    out = PREVIEW_DIR / key / (src.stem + ".pdf")
+    if out.exists():
+        return out
+    PREVIEW_DIR.mkdir(parents=True, exist_ok=True)
+    now = time.time()
+    for old in PREVIEW_DIR.glob("*/*.pdf"):  # keep the cache small
+        if now - old.stat().st_mtime > 7 * 86400:
+            shutil.rmtree(old.parent, ignore_errors=True)
+    boundary = "formica" + secrets.token_hex(12)
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"files\"; "
+            f"filename=\"{urllib.parse.quote(src.name)}\"\r\nContent-Type: application/octet-stream\r\n\r\n").encode()
+    data = head + src.read_bytes() + f"\r\n--{boundary}--\r\n".encode()
+    req = urllib.request.Request(PREVIEW_URL + "/forms/libreoffice/convert", data=data, method="POST",
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    try:
+        with urllib.request.urlopen(req, timeout=150) as r:
+            pdf = r.read()
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"Gotenberg {e.code}: {e.read()[:200].decode('utf-8', 'replace')}") from None
+    except (urllib.error.URLError, OSError) as e:
+        raise RuntimeError(f"Dokumentvorschau nicht erreichbar ({e})") from None
+    if not pdf.startswith(b"%PDF"):
+        raise RuntimeError("Gotenberg lieferte kein PDF")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(".part")
+    tmp.write_bytes(pdf)
+    tmp.replace(out)
+    return out
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "formica-hermes-bridge"
@@ -641,7 +690,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/health":
             return self._json(200, {"ok": True})
         if path.startswith("/media/"):
-            return self._media(path)
+            return self._media(path, view="view=1" in self.path.partition("?")[2].split("&"))
         if not self._auth():
             return self._err(401, "invalid api key")
         if path in ("/v1/models", "/models"):
@@ -649,25 +698,41 @@ class Handler(BaseHTTPRequestHandler):
                 {"id": MODEL_NAME, "object": "model", "created": 0, "owned_by": "hermes"}]})
         self._err(404, "not found")
 
-    def _media(self, path: str) -> None:
+    def _media(self, path: str, view: bool = False) -> None:
         parts = path.split("/")
         real = media_unsign(parts[2]) if len(parts) >= 3 else ""
         if not real or not Path(real).is_file():
             log(f"Abruf abgelehnt: {'Signatur ungültig' if not real else 'Datei fehlt: ' + real}")
             return self._err(404, "Datei nicht (mehr) vorhanden")
         p = Path(real)
+        ext = p.suffix.lower()
+        name = p.name
         ctype = mimetypes.guess_type(p.name)[0] or "application/octet-stream"
         inline = ctype.startswith("image/") or ctype in ("application/pdf", "text/plain")
+        csp = "default-src 'none'; style-src 'unsafe-inline'" if ctype == "image/svg+xml" else ""
+        if view and ext in OFFICE_EXT and PREVIEW_URL:
+            try:
+                p = office_pdf(p)
+            except Exception as e:  # noqa: BLE001 - shown in the browser tab
+                log(f"Vorschau {name}: {e}")
+                return self._err(502, f"Vorschau nicht möglich: {e}")
+            ctype, inline, name = "application/pdf", True, p.name
+        elif view and ext in HTML_EXT:
+            # a page Hermes wrote, shown on Open WebUI's host: as an opaque origin (no access to its
+            # cookies or storage), without network calls back, without forms or navigating the tab
+            ctype, inline = "text/html; charset=utf-8", True
+            csp = ("sandbox allow-scripts allow-modals; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; "
+                   "connect-src 'none'; form-action 'none'")
         size = p.stat().st_size
         self.send_response(200)
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(size))
         self.send_header("Content-Disposition", ("inline" if inline else "attachment")
-                         + "; filename*=UTF-8''" + urllib.parse.quote(p.name))
+                         + "; filename*=UTF-8''" + urllib.parse.quote(name))
         self.send_header("Cache-Control", "private, max-age=86400")
         self.send_header("X-Content-Type-Options", "nosniff")
-        if ctype == "image/svg+xml":
-            self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
+        if csp:
+            self.send_header("Content-Security-Policy", csp)
         self.end_headers()
         try:
             with p.open("rb") as f:

@@ -118,7 +118,8 @@ IMAGES = {
     "images": "ghcr.io/leejet/stable-diffusion.cpp:master-vulkan",
     "images-model": "curlimages/curl:latest",
     "hermes": "nousresearch/hermes-agent:latest",
-    "hermes-bridge-slim": "python:3.12-slim",  # bridge without a local Hermes (mode connect)
+    "hermes-bridge-slim": "python:3.12-slim",
+    "docpreview": "gotenberg/gotenberg:8",  # bridge without a local Hermes (mode connect)
     "hindsight": "images.hindsight.ai/hindsight:latest",
     "hindsight-db": "pgvector/pgvector:pg17",
 }
@@ -141,6 +142,7 @@ MODULES = [
     ("hermes-init", "Hermes einrichten", "Schreibt Modell und API-Server in die Hermes-Konfiguration", True),
     ("hermes", "Hermes Agent", "KI-Agent mit Werkzeugen, Gedächtnis und Skills (ein Profil je Benutzer)", True),
     ("hermes-bridge", "Hermes-Bridge", "Verbindet Open WebUI mit Hermes, ordnet jedem Benutzer sein Profil zu", True),
+    ("docpreview", "Dokumentvorschau", "Gotenberg (LibreOffice): zeigt Word, Excel und PowerPoint von Hermes als PDF an", True),
     ("hindsight-db", "Hindsight-Datenbank", "PostgreSQL mit pgvector für das Langzeitgedächtnis", True),
     ("hindsight", "Hindsight", "Langzeitgedächtnis für Hermes (Fakten, Personen, Zusammenhänge), mit Oberfläche", True),
 ]
@@ -160,7 +162,7 @@ CATALOG = [
      "desc": "Bilder aus Text (Stable Diffusion), im Chat über das Bild-Symbol", "services": ["images-model", "images"]},
     {"id": "hermes", "label": "Hermes Agent", "icon": "agent",
      "desc": "KI-Agent (Nous Research) im Chat als eigenes Modell, mit eigenem Gedächtnis und Skills je Benutzer",
-     "services": ["hermes-init", "hermes", "hermes-bridge"]},
+     "services": ["hermes-init", "hermes", "hermes-bridge", "docpreview"]},
     {"id": "hindsight", "label": "Hindsight (Gedächtnis)", "icon": "brain",
      "desc": "Langzeitgedächtnis für Hermes: merkt sich Fakten und Zusammenhänge, eine Bank je Benutzer",
      "services": ["hindsight-db", "hindsight"], "web": ("hindsight", 9999),
@@ -423,7 +425,7 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 "files": {"keep_days": 7},
                 "images": {"mode": "backend", "api": "openai", "model": "sd15", "size": "", "url": "", "key": "",
                            "ext_model": "", "workflow": "", "nodes": "", "backend_info": {}},
-                "hermes": {"images": "formica", "mode": "deploy", "users": "per_user", "model": "", "context": "", "name": "Hermes",
+                "hermes": {"images": "formica", "preview": True, "mode": "deploy", "users": "per_user", "model": "", "context": "", "name": "Hermes",
                            "terminal": "admins", "url": "", "key": "", "mapping": "", "fallback": "deny"},
                 "hindsight": {"mode": "deploy", "model": "", "reranker": "local", "url": "", "key": ""},
                 "genui": {"source": "local", "default_on": True},
@@ -449,6 +451,9 @@ def enabled_services(cfg: dict) -> list[str]:
             if svc in ("images", "images-model") and solution_conf(cfg, "images")["settings"]["mode"] in ("external", "backend"):
                 continue
             if svc in ("hermes", "hermes-init") and solution_conf(cfg, "hermes")["settings"]["mode"] == "connect":
+                continue
+            if svc == "docpreview" and (solution_conf(cfg, "hermes")["settings"]["mode"] == "connect"
+                                        or not solution_conf(cfg, "hermes")["settings"].get("preview", True)):
                 continue
             if svc in ("hindsight", "hindsight-db") and solution_conf(cfg, "hindsight")["settings"]["mode"] == "connect":
                 continue
@@ -946,6 +951,14 @@ def hermes_services(cfg: dict, active: list) -> dict:
                             .hexdigest()[:16]},
             "depends_on": deps,
             "volumes": ["hermes_data:/opt/data"], "networks": ["formica"]}
+        if "docpreview" in active:
+            env["HB_PREVIEW_URL"] = "http://docpreview:3000"
+            out["docpreview"] = {
+                "image": IMAGES["docpreview"], "restart": "unless-stopped", "networks": ["formica"],
+                # LibreOffice only, no browser engine; files are converted one at a time, never fetched
+                "command": ["gotenberg", "--api-timeout=120s", "--chromium-disable-routes=true",
+                            "--webhook-disable=true"],
+                "deploy": {"resources": {"limits": {"memory": "2g"}}}}
         out["hermes-bridge"] = {
             "image": IMAGES["hermes"], "user": "10000:10000", "restart": "unless-stopped", "entrypoint": py,
             "command": [], "environment": env, "depends_on": ["hermes"],
@@ -3110,6 +3123,8 @@ class Handler(BaseHTTPRequestHandler):
                             st["terminal"] = ds["terminal"]
                         if ds.get("images") in ("formica", "own"):
                             st["images"] = ds["images"]
+                        if "preview" in ds:
+                            st["preview"] = ds["preview"] in (True, "on", "true", "1")
                         if ds.get("fallback") in ("deny", "shared"):
                             st["fallback"] = ds["fallback"]
                         for k in ("model", "name", "url", "mapping"):
