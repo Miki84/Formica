@@ -164,6 +164,10 @@
   .chk .dot { margin-top: 6px; }
   .img-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; padding: 3px 0; border-bottom: 1px solid var(--line); }
   .img-row:last-child { border-bottom: 0; }
+  .img-row > span:first-child { white-space: nowrap; }
+  .img-row > span:last-child { text-align: right; }
+  .upd { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--c0); color: #0f1e28; margin-left: 6px; white-space: nowrap; }
+  .img-row .dot { margin-left: 6px; width: 7px; height: 7px; }
   .img-row code { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .solx { padding: 16px 18px; }
   .solx .head { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
@@ -1013,7 +1017,8 @@ async function loadCockpit() {
     [acc[0], "HTTPS", acc[1] + (sec.access === "internal" ? ' · <a href="/api/root-cert">Stammzertifikat</a>' : "")]
   ].map(([d, t, sub]) => `<div class="chk"><span class="dot ${d}"></span><div><b>${t}</b><div class="muted small">${sub}</div></div></div>`).join("");
   const imgs = c.solutions.filter((x) => x.enabled).flatMap((x) => x.members.map((m) => [m.label, m.image]));
-  $("c-imgs").innerHTML = '<div class="small muted" style="margin-bottom:4px">Versionen der aktiven Lösungen</div>' + imgs.map(([l, i]) => `<div class="img-row"><span>${esc(l)}</span><code title="${esc(i)}">${esc(i.split("/").pop())}</code></div>`).join("");
+  IMGS = imgs;
+  renderImgs();
 }
 function gotoSolution(id) { switchTab("solutions"); setTimeout(() => { const el = document.querySelector(`[data-sol="${id}"]`); if (el) el.scrollIntoView({ behavior: "smooth", block: "center" }); }, 300); }
 
@@ -1260,10 +1265,39 @@ $("theme-btn").addEventListener("click", () => {
 });
 themeSet(document.documentElement.dataset.theme || "");
 
+// ---------- Container-Updates ----------
+let IMGS = [], IMGUPD = {};
+function renderImgs() {
+  const st = IMGUPD.images || {};
+  const tag = (i) => {
+    const r = st[i];
+    if (!r) return "";
+    if (r.update) return ' <span class="upd" title="Unter demselben Tag gibt es einen neueren Build: „Images aktualisieren“ lädt ihn.">Update</span>';
+    if (r.newer) return ` <span class="upd" title="Neuere Version verfügbar. Formica legt diese Version fest; die neue kommt mit einem Formica-Update, sobald sie geprüft ist.">neu: ${esc(r.newer)}</span>`;
+    if (r.error) return ` <span class="muted small" title="${esc(r.error)}">?</span>`;
+    return ' <span class="dot ok" title="aktuell"></span>';
+  };
+  const seen = new Set(), rows = IMGS.filter(([l, i]) => i && !seen.has(l + i) && seen.add(l + i));
+  const n = Object.values(st).filter((r) => r.update).length, m = Object.values(st).filter((r) => !r.update && r.newer).length;
+  let head = "Versionen der aktiven Lösungen";
+  if (IMGUPD.running) head += " · prüfe …";
+  else if (IMGUPD.time) head += ` · geprüft ${new Date(IMGUPD.time * 1000).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" })}`;
+  let note = "";
+  if (n) note += `<div class="small" style="margin:4px 0"><b>${n} Update${n > 1 ? "s" : ""}</b> verfügbar: „Images aktualisieren“ lädt sie und startet die Container neu.</div>`;
+  if (m) note += `<div class="small muted" style="margin:4px 0">${m} neuere Version${m > 1 ? "en" : ""} von fest gewählten Images: kommen mit einem Formica-Update.</div>`;
+  $("c-imgs").innerHTML = `<div class="small muted" style="margin-bottom:4px">${head}</div>${note}` + rows.map(([l, i]) => `<div class="img-row"><span>${esc(l)}</span><span><code title="${esc(i)}">${esc(i.split("/").pop())}</code>${tag(i)}</span></div>`).join("");
+}
+async function checkImages(force) {
+  IMGUPD = await api("/api/image-updates" + (force ? "?force=1" : ""));
+  renderImgs();
+  if (IMGUPD.running) setTimeout(() => checkImages(false), 4000);
+}
+
 // ---------- Formica-Updates ----------
 function gotoUpdate() { switchTab("overview"); $("upd-card").scrollIntoView({ behavior: "smooth", block: "center" }); }
 async function checkUpdate(force) {
   if (force) $("upd-info").textContent = "Prüfe …";
+  checkImages(force);
   const u = await api("/api/update-check" + (force ? "?force=1" : ""));
   const b = $("ver-badge");
   b.textContent = u.available ? `Update ${u.latest}` : `v${u.current}`;

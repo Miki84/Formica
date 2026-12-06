@@ -1640,6 +1640,8 @@ def apply_stack(pull: bool = False) -> bool:
         steps.append(skills_sync)
     if solution_conf(cfg, "m365")["enabled"]:
         steps.append(m365_sync)
+    if pull:  # freshly pulled: compare again
+        steps.append(lambda log: (check_images(force=True), True)[1])
     def done():
         c = load_config()
         c["applied"] = time.strftime("%Y-%m-%d %H:%M")
@@ -1889,6 +1891,143 @@ def m365_sync(log) -> bool:
         M365_STATE.write_text(json.dumps({**m365_state(), "error": str(e)}, indent=1))
         event(f"Microsoft 365: {e}", "warn")
     return True
+
+
+# --------------------------------------------------------------------------
+# Updates of the container images
+# --------------------------------------------------------------------------
+# Asks the registries (Docker Hub, ghcr.io, ...) without pulling anything: is there a newer build under the
+# same tag (latest, 17, 2 ...) than the one on this server, and for pinned versions (v0.12.4) is there a
+# newer version? Checked every 12 hours in the background and on "Prüfen".
+
+IMG_UPDATES = HOME / "image-updates.json"
+IMG_LOCK = threading.Lock()
+_IMG_RUNNING = threading.Event()
+MANIFEST_TYPES = ", ".join([
+    "application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json",
+    "application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json"])
+SEMVER = re.compile(r"^(v?)(\d+)\.(\d+)\.(\d+)$")
+
+
+def image_ref(image: str) -> tuple[str, str, str]:
+    name, _, tag = image.rpartition(":") if ":" in image.split("/")[-1] else (image, "", "latest")
+    first = name.split("/")[0]
+    if "." in first or ":" in first or first == "localhost":
+        reg, repo = first, name[len(first) + 1:]
+    else:
+        reg, repo = "registry-1.docker.io", name if "/" in name else "library/" + name
+    return reg, repo, tag or "latest"
+
+
+def _registry(reg: str, repo: str, path: str, method: str = "GET", accept: str = "", tokens: dict = {}):
+    """A registry request, with the anonymous bearer token the registry asks for."""
+    url = f"https://{reg}/v2/{repo}/{path}"
+    for attempt in range(2):
+        headers = {"User-Agent": f"Formica/{version()}", **({"Accept": accept} if accept else {})}
+        if (reg, repo) in tokens:
+            headers["Authorization"] = "Bearer " + tokens[(reg, repo)]
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=headers, method=method), timeout=20) as r:
+                return r.status, r.headers, (r.read() if method == "GET" else b"")
+        except urllib.error.HTTPError as e:
+            ch = e.headers.get("WWW-Authenticate", "")
+            if e.code != 401 or attempt or not ch.lower().startswith("bearer"):
+                raise RuntimeError(f"{reg}: {e.code}") from None
+            params = dict(re.findall(r'(\w+)="([^"]*)"', ch))
+            q = urllib.parse.urlencode({k: v for k, v in params.items() if k in ("service", "scope")})
+            with urllib.request.urlopen(f"{params.get('realm')}?{q}", timeout=20) as r:
+                tok = json.loads(r.read())
+            tokens[(reg, repo)] = tok.get("token") or tok.get("access_token") or ""
+    raise RuntimeError(f"{reg}: keine Anmeldung")
+
+
+def remote_digest(image: str) -> str:
+    reg, repo, tag = image_ref(image)
+    _st, headers, _b = _registry(reg, repo, f"manifests/{tag}", "HEAD", MANIFEST_TYPES)
+    return headers.get("Docker-Content-Digest", "")
+
+
+def newer_version(image: str) -> str:
+    """For a pinned version (v0.12.4, 8.1.2): the newest stable version of the same form, if newer."""
+    reg, repo, tag = image_ref(image)
+    m = SEMVER.match(tag)
+    if not m:
+        return ""
+    cur = tuple(int(x) for x in m.groups()[1:])
+    best, best_tag, path = cur, "", "tags/list?n=1000"
+    for _ in range(30):  # big repositories page their tags
+        _st, headers, body = _registry(reg, repo, path)
+        for t in json.loads(body or b"{}").get("tags") or []:
+            mm = SEMVER.match(t)
+            if mm and mm.group(1) == m.group(1):
+                v = tuple(int(x) for x in mm.groups()[1:])
+                if v > best:
+                    best, best_tag = v, t
+        nxt = re.search(r"<([^>]+)>;\s*rel=\"next\"", headers.get("Link", ""))
+        if not nxt:
+            break
+        path = nxt.group(1).split(f"/v2/{repo}/", 1)[-1]
+    return best_tag
+
+
+def local_digests(image: str) -> list[str]:
+    code, out = run(["docker", "image", "inspect", "--format", "{{json .RepoDigests}}", image], timeout=20)
+    if code != 0:
+        return []
+    try:
+        return [d.split("@", 1)[1] for d in json.loads(out.strip() or "[]") if "@" in d]
+    except ValueError:
+        return []
+
+
+def images_in_use(cfg: dict) -> list[str]:
+    try:
+        services = render_compose(cfg)["services"].values()
+    except Exception:  # noqa: BLE001 - an incomplete configuration: nothing to check
+        return []
+    return sorted({sv["image"] for sv in services if sv.get("image") and not sv.get("build")
+                   and not sv["image"].endswith(":local")})
+
+
+def image_updates() -> dict:
+    try:
+        return json.loads(IMG_UPDATES.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def check_images(force: bool = False) -> None:
+    """Compare every image in use with its registry (in a thread; result in image-updates.json)."""
+    if _IMG_RUNNING.is_set():
+        return
+    st = image_updates()
+    if not force and time.time() - st.get("time", 0) < 12 * 3600:
+        return
+
+    def work():
+        _IMG_RUNNING.set()
+        try:
+            res = {}
+            for img in images_in_use(load_config()):
+                r = {"update": False, "newer": "", "error": ""}
+                try:
+                    have = local_digests(img)
+                    if not have:
+                        r["error"] = "noch nicht heruntergeladen"
+                    else:
+                        r["update"] = remote_digest(img) not in have
+                    r["newer"] = newer_version(img)
+                except Exception as e:  # noqa: BLE001 - shown next to the image
+                    r["error"] = str(e)[:120]
+                res[img] = r
+            n = sum(1 for r in res.values() if r["update"] or r["newer"])
+            with IMG_LOCK:
+                IMG_UPDATES.write_text(json.dumps({"time": time.time(), "images": res}, indent=1))
+            if n:
+                event(f"Updates für {n} Container-Image(s) verfügbar")
+        finally:
+            _IMG_RUNNING.clear()
+    threading.Thread(target=work, daemon=True).start()
 
 
 # --------------------------------------------------------------------------
@@ -2339,7 +2478,8 @@ def solutions_status(cfg: dict) -> list[dict]:
                               (openui_state().get("error") or not openui_state().get("installed"))
                               else overall(members, sc["enabled"])),
                     "members": [{"name": n, "label": next((m[1] for m in MODULES if m[0] == n), n),
-                                 "state": svc.get(n, {}).get("state", "aus"), "image": IMAGES.get(n, "")}
+                                 "state": svc.get(n, {}).get("state", "aus"),
+                                 "image": IMAGES.get(MODULE_IMAGE.get(n, n), "")}
                                 for n in members]})
     for c in custom_solutions(cfg):
         name = "custom-" + c["id"]
@@ -3101,6 +3241,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/update-check":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             return self._json(200, check_update(force=q.get("force") == ["1"]))
+        if path == "/api/image-updates":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            check_images(force=q.get("force") == ["1"])
+            return self._json(200, {**image_updates(), "running": _IMG_RUNNING.is_set()})
         if path == "/api/update-log":
             f = HOME / "update.log"
             return self._json(200, {"log": f.read_text()[-20000:] if f.exists() else ""})

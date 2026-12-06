@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.7.1
+- Übersicht → Updates zeigt je Container, ob es ein Update gibt: „Update“, wenn unter demselben Tag (latest, 17, 2 …) ein neuerer Build vorliegt (lädt „Images aktualisieren“), und „neu: vX.Y.Z“ bei fest gewählten Versionen wie Open WebUI (kommt mit einem Formica-Update). Formica fragt dafür die Registries (Docker Hub, ghcr.io …) ohne etwas herunterzuladen, alle 12 Stunden im Hintergrund und bei „Prüfen“.
+
 ## 0.7.0
 - **Microsoft 365** (neue Lösung): Outlook-Mails, Kalender, OneDrive und SharePoint im Chat, nur lesend. Jeder Benutzer verbindet sich einmal mit seinem Microsoft-Konto und arbeitet mit seinen eigenen, delegierten Rechten (ms-365-mcp-server, MIT, als MCP-Server in Open WebUI). Bereiche einzeln wählbar; Formica zeigt Umleitungs-URI und die nötigen Graph-Berechtigungen für die Entra-App, registriert Open WebUI beim Server und richtet die Verbindung ein. Braucht HTTPS mit vertrauenswürdigem Zertifikat.
 - Geheimnisse von Lösungen (Schlüssel, Client-Geheimnis) gehen nicht mehr an den Browser.
