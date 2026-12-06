@@ -981,6 +981,7 @@ const ICONS = {
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   brain: '<path d="M9 3a3 3 0 0 0-3 3v.5A3 3 0 0 0 4 9.3a3 3 0 0 0 .7 4.7A3 3 0 0 0 7 18.5 3 3 0 0 0 12 20V5a2 2 0 0 0-3-2zM15 3a3 3 0 0 1 3 3v.5a3 3 0 0 1 2 2.8 3 3 0 0 1-.7 4.7 3 3 0 0 1-2.3 4.5A3 3 0 0 1 12 20"/>',
+  archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
   spark: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15v-3M11 15V9M15 15v-5M3 8h18"/>',
   agent: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M8 4h8M9 14h.01M15 14h.01M9 17h6"/>' };
@@ -1090,6 +1091,20 @@ async function loadSolutions() {
         <input type="password" data-hs="key" class="hs-connect" placeholder="${st.key_set ? "Key gespeichert" : "API-Key (falls gesetzt)"}" style="max-width:200px">
         <button class="btn small" onclick="solHindsight()">Speichern</button></div>
       <p class="hint" style="margin-top:6px">Ist Hermes Agent aktiv, nutzt er Hindsight automatisch als Gedächtnis: jedes Hermes-Profil (also jeder Benutzer) bekommt seine eigene Bank <code>hermes-&lt;profil&gt;</code>. Hindsight legt sie an, sobald Hermes nach der ersten Antwort an diesen Benutzer etwas speichert; vorher ist die Bankliste leer. Danach dauert die Auswertung je Gespräch etwas, weil das Sprachmodell daraus Fakten zieht. Sprachmodell und Embeddings kommen von MyrmidLM bzw. Formica.${x.enabled && st.mode !== "connect" ? ` Oberfläche: Zugangsschlüssel <code>${esc(x.ui_key || "")}</code>` : ""}</p>` : "";
+    const docuware = x.id === "docuware" ? `<div class="opts"><span class="small muted">DocuWare</span>
+        <input type="text" data-dw="url" style="min-width:330px" placeholder="https://dms.domain.local/DocuWare/Platform" value="${esc(st.url || "")}">
+        <input type="text" data-dw="organization" placeholder="Organisation (nur bei mehreren)" value="${esc(st.organization || "")}"></div>
+      <div class="opts"><span class="small muted">Anwendungsbenutzer</span>
+        <input type="text" data-dw="user" placeholder="vertrauenswürdiger Benutzer" value="${esc(st.user || "")}">
+        <input type="password" data-dw="password" placeholder="${st.password ? "gespeichert" : "Kennwort"}" value="">
+        <select data-dw="match"><option value="email"${st.match !== "name" ? " selected" : ""}>Benutzer per E-Mail finden</option><option value="name"${st.match === "name" ? " selected" : ""}>Benutzername = Teil vor @</option></select></div>
+      <div class="opts"><span class="small muted">Zertifikat</span>
+        <textarea data-dw="ca_pem" rows="2" style="min-width:330px;font-family:monospace;font-size:11px" placeholder="Stammzertifikat der internen CA (PEM), falls DocuWare ein internes Zertifikat hat">${esc(st.ca_pem || "")}</textarea>
+        <label class="small"><input type="checkbox" data-dw="insecure"${st.insecure ? " checked" : ""}> nicht prüfen (nur Test)</label>
+        <button class="btn small" onclick="solDocuware()">Speichern</button></div>
+      <p class="hint" style="margin-top:6px">Die Benutzer finden DocuWare im Chat über das Werkzeug-Symbol: Archive durchsuchen (Volltext und Indexfelder), Indexwerte und erkannten Text (OCR) eines Dokuments lesen, Link zum Öffnen in DocuWare. Nur lesen.<br>
+      Jede Anfrage läuft als der Benutzer, der fragt: Formica meldet sich mit dem vertrauenswürdigen Anwendungsbenutzer im Namen dieses Benutzers an (DocuWare im eigenen Haus ab 7.10), DocuWares Rechte gelten unverändert. Zuordnung über die E-Mail-Adresse aus Open WebUI (bei Entra-Anmeldung dieselbe wie in DocuWare); wer in DocuWare fehlt, bekommt einen Hinweis statt Daten.<br>
+      <b>In DocuWare</b>: einen Benutzer für Formica anlegen und ihn als vertrauenswürdigen Benutzer („Trusted User“) einrichten; für die Zuordnung per E-Mail muss er die Benutzerliste der Organisation lesen dürfen. Die Adresse darf auch die WebClient-Adresse sein. Anmeldungen im Namen der Benutzer können DocuWare-Lizenzen belegen.</p>` : "";
     const ms = x.m365 || {};
     const m365 = x.id === "m365" ? `<div class="opts"><span class="small muted">Entra-App</span>
         <input type="text" data-ms="tenant" placeholder="Tenant-ID (leer = App der Benutzeranmeldung)" value="${esc(st.tenant || "")}">
@@ -1123,7 +1138,7 @@ async function loadSolutions() {
         ${custom}
         <label class="toggle" title="${x.core ? "Kern von Formica, immer aktiv" : x.enabled ? "Deaktivieren" : "Aktivieren"}"><input type="checkbox" ${x.enabled ? "checked" : ""} ${x.core ? "disabled" : ""} onchange="solToggle('${x.id}', this.checked)"><i></i></label></div>
       ${x.enabled ? `<div class="members">${x.members.map((m) => `<span title="${esc(m.image)}"><span class="dot ${m.state === "running" || (m.state === "exited" && /-(init|model)$/.test(m.name)) ? "ok" : m.state === "aus" ? "" : "bad"}"></span>${esc(m.label)}</span>`).join("")}</div>` : ""}
-      ${routing}${whisper}${files}${images}${hermes}${hindsight}${genui}${m365}</div>`;
+      ${routing}${whisper}${files}${images}${hermes}${hindsight}${genui}${m365}${docuware}</div>`;
   }).join("");
   imVis(); hmVis(); hsVis();
 }
@@ -1164,6 +1179,17 @@ function hsVis() {
   document.querySelectorAll(".hs-connect").forEach((e) => e.classList.toggle("hidden", m.value !== "connect"));
 }
 $("s-list").addEventListener("change", (ev) => { if (ev.target.dataset.hs === "mode") hsVis(); });
+async function solDocuware() {
+  const settings = {};
+  document.querySelectorAll("[data-dw]").forEach(e => {
+    const k = e.dataset.dw;
+    if (e.type === "checkbox") settings[k] = e.checked;
+    else if (k !== "password" || e.value) settings[k] = e.value;
+  });
+  const r = await api("/api/solution/docuware", { settings });
+  if (!r.ok) return alert(r.error);
+  await apply(false);
+}
 async function solM365() {
   const settings = {};
   document.querySelectorAll("[data-ms]").forEach(e => {

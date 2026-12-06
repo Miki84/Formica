@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.8.0
+- **DocuWare** (neue Lösung): Dokumente im DocuWare-Archiv im Chat suchen (Volltext, Indexfelder, Ablagedatum) und lesen (Indexwerte, erkannter Text, Link zum Öffnen in DocuWare), nur lesend. Eigener kleiner MCP-Server (Python-Standardbibliothek), den Formica in Open WebUI einbindet. Jede Anfrage läuft als der fragende Benutzer: Anmeldung über einen vertrauenswürdigen Anwendungsbenutzer im Namen des Benutzers (DocuWare im eigenen Haus ab 7.10), Zuordnung per E-Mail aus Open WebUI, signiert. Internes CA-Zertifikat hinterlegbar.
+
 ## 0.7.1
 - Übersicht → Updates zeigt je Container, ob es ein Update gibt: „Update“, wenn unter demselben Tag (latest, 17, 2 …) ein neuerer Build vorliegt (lädt „Images aktualisieren“), und „neu: vX.Y.Z“ bei fest gewählten Versionen wie Open WebUI (kommt mit einem Formica-Update). Formica fragt dafür die Registries (Docker Hub, ghcr.io …) ohne etwas herunterzuladen, alle 12 Stunden im Hintergrund und bei „Prüfen“.
 

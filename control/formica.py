@@ -120,7 +120,8 @@ IMAGES = {
     "hermes": "nousresearch/hermes-agent:latest",
     "hermes-bridge-slim": "python:3.12-slim",  # bridge without a local Hermes (mode connect)
     "docpreview": "gotenberg/gotenberg:8",
-    "m365": "formica-m365:local",  # built from services/m365 (npm release, pinned)
+    "m365": "formica-m365:local",
+    "docuware": "python:3.12-slim",  # runs app/services/docuware/server.py (standard library only)  # built from services/m365 (npm release, pinned)
     "hindsight": "images.hindsight.ai/hindsight:latest",
     "hindsight-db": "pgvector/pgvector:pg17",
 }
@@ -143,6 +144,7 @@ MODULES = [
     ("hermes-init", "Hermes einrichten", "Schreibt Modell und API-Server in die Hermes-Konfiguration", True),
     ("hermes", "Hermes Agent", "KI-Agent mit Werkzeugen, Gedächtnis und Skills (ein Profil je Benutzer)", True),
     ("hermes-bridge", "Hermes-Bridge", "Verbindet Open WebUI mit Hermes, ordnet jedem Benutzer sein Profil zu", True),
+    ("docuware", "DocuWare", "MCP-Server für das DocuWare-Archiv, je Benutzer mit dessen DocuWare-Rechten", True),
     ("m365", "Microsoft 365", "MCP-Server für Outlook, Kalender, OneDrive und SharePoint, je Benutzer mit dessen Rechten", True),
     ("docpreview", "Dokumentvorschau", "Gotenberg (LibreOffice): zeigt Word, Excel und PowerPoint von Hermes als PDF an", True),
     ("hindsight-db", "Hindsight-Datenbank", "PostgreSQL mit pgvector für das Langzeitgedächtnis", True),
@@ -169,6 +171,9 @@ CATALOG = [
      "desc": "Langzeitgedächtnis für Hermes: merkt sich Fakten und Zusammenhänge, eine Bank je Benutzer",
      "services": ["hindsight-db", "hindsight"], "web": ("hindsight", 9999),
      "routing": {"type": "port", "port": 9999, "sub": "memory"}},
+    {"id": "docuware", "label": "DocuWare", "icon": "archive",
+     "desc": "Dokumente im DocuWare-Archiv suchen und lesen, nur lesend, jeder Benutzer mit seinen DocuWare-Rechten",
+     "services": ["docuware"]},
     {"id": "m365", "label": "Microsoft 365", "icon": "mail",
      "desc": "Outlook, Kalender, OneDrive und SharePoint im Chat, nur lesend, jeder Benutzer mit seinen eigenen Rechten",
      "services": ["m365"]},
@@ -343,7 +348,7 @@ def load_config() -> dict:
         changed = False
         for k in ("pg_password", "qdrant_key", "webui_secret", "searxng_secret", "files_key",
                   "hermes_key", "hermes_bridge_key", "hermes_jwt", "hindsight_db", "hindsight_key",
-                  "hindsight_ui"):
+                  "hindsight_ui", "docuware_key"):
             if not sec.get(k):
                 sec[k] = secrets.token_hex(24)  # hex: safe inside URLs
                 changed = True
@@ -394,7 +399,7 @@ def public_config(cfg: dict) -> dict:
     for sid, sc in (cfg.get("solutions") or {}).items():  # keys of connected services, the M365 app secret
         sc = dict(sc or {})
         st = dict(sc.get("settings") or {})
-        for k in ("key", "client_secret"):
+        for k in ("key", "client_secret", "password"):
             if st.get(k):
                 st[k], st[k + "_set"] = "", True
         sc["settings"] = st
@@ -451,6 +456,9 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 "hindsight": {"mode": "deploy", "model": "", "reranker": "local", "url": "", "key": ""},
                 "genui": {"source": "local", "default_on": True},
                 # an own Entra app (empty: the one of the user sign-in), read-only areas
+                # trusted application user of DocuWare (on-premises 7.10+); users matched by e-mail or account name
+                "docuware": {"url": "", "organization": "", "user": "", "password": "", "match": "email",
+                             "ca_pem": "", "insecure": False},
                 "m365": {"tenant": "", "client_id": "", "client_secret": "",
                          "mail": True, "calendar": True, "files": True},
                 }.get(sid, {})
@@ -668,6 +676,12 @@ def validate(cfg: dict) -> list[str]:
     for c in custom_solutions(cfg):
         if not re.match(r"^[a-z0-9][a-z0-9_.\-/:@]*$", c.get("image", "")):
             errs.append(f"Eigene Lösung {c['id']}: ungültiges Image")
+    if solution_conf(cfg, "docuware")["enabled"]:
+        dw = solution_conf(cfg, "docuware")["settings"]
+        if not re.search(r"(?i)^https?://.+/docuware/platform", dw.get("url") or ""):
+            errs.append("DocuWare: Adresse der Platform angeben, z. B. https://dms.domain.local/DocuWare/Platform.")
+        if not (dw.get("user") and dw.get("password")):
+            errs.append("DocuWare: vertrauenswürdigen Anwendungsbenutzer und Kennwort eintragen.")
     if solution_conf(cfg, "m365")["enabled"]:
         a = m365_app(cfg)
         if g["access"] not in ("acme", "cert", "proxy") or not webui_url(cfg).startswith("https://"):
@@ -1198,6 +1212,17 @@ def render_compose(cfg: dict) -> dict:
             "info": {"id": M365_ID, "name": "Microsoft 365",
                      "description": "Outlook-Mails, Kalender, OneDrive und SharePoint des angemeldeten Benutzers lesen",
                      "oauth_client_info": m365["client_info"]}})
+    if "docuware" in active:
+        tool_servers.append({
+            "type": "mcp", "url": "http://docuware:8000/mcp", "path": "", "auth_type": "bearer",
+            "key": s["docuware_key"],
+            "config": {"enable": True,
+                       "access_grants": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]},
+            "info": {"id": "docuware", "name": "DocuWare",
+                     "description": "Dokumente im DocuWare-Archiv suchen und lesen, mit den Rechten des Benutzers"}})
+        # the server acts for the user Open WebUI names: signed, so nobody else can claim to be him
+        webui_env.update({"ENABLE_FORWARD_USER_INFO_HEADERS": "true",
+                          "FORWARD_USER_INFO_HEADER_JWT_SECRET": s["hermes_jwt"]})
     if tool_servers:
         webui_env["TOOL_SERVER_CONNECTIONS"] = json.dumps(tool_servers)
     im = solution_conf(cfg, "images")
@@ -1392,6 +1417,21 @@ def render_compose(cfg: dict) -> dict:
         services["caddy"].update(image=IMAGES["caddy-dns"],
                                  build={"context": str(HOME / "app" / "services" / "caddy-dns")},
                                  environment={"FORMICA_DNS_TOKEN": g.get("dns_token") or ""})
+    if "docuware" in active:
+        dw = solution_conf(cfg, "docuware")["settings"]
+        dw_dir = STACK / "docuware"
+        dw_dir.mkdir(parents=True, exist_ok=True)
+        (dw_dir / "ca.pem").write_text((dw.get("ca_pem") or "").strip() + "\n")
+        services["docuware"] = {
+            "image": IMAGES["docuware"], "restart": "unless-stopped", "networks": ["formica"],
+            "command": ["python3", "-u", "/app/server.py"],
+            "volumes": [str(HOME / "app" / "services" / "docuware") + ":/app:ro", "./docuware/ca.pem:/ca.pem:ro"],
+            "environment": {"DW_URL": dw.get("url", ""), "DW_ORG": dw.get("organization", ""),
+                            "DW_USER": dw.get("user", ""), "DW_PASS": dw.get("password", ""),
+                            "DW_MATCH": dw.get("match") or "email", "DW_KEY": s["docuware_key"],
+                            "DW_JWT_SECRET": s["hermes_jwt"],
+                            **({"DW_CA": "/ca.pem"} if (dw.get("ca_pem") or "").strip() else {}),
+                            **({"DW_INSECURE": "1"} if dw.get("insecure") else {})}}
     if "m365" in active:
         a = m365_app(cfg)
         services["m365"] = {
@@ -2460,7 +2500,7 @@ def solutions_status(cfg: dict) -> list[dict]:
         out.append({"id": cat["id"], "label": cat["label"], "desc": cat["desc"], "icon": cat["icon"],
                     "core": bool(cat.get("core")), "custom": False, "enabled": sc["enabled"],
                     "routing": sc["routing"] if cat.get("web") else None,
-                    "settings": {**{k: (("********" if v else "") if k == "client_secret" else v)
+                    "settings": {**{k: (("********" if v else "") if k in ("client_secret", "password") else v)
                                     for k, v in sc["settings"].items() if k != "key"},
                                  **({"key_set": bool(sc["settings"].get("key"))} if "key" in sc["settings"] else {})},
                     "url": webui_url(cfg) if cat["id"] == "chat" else (route_url(cfg, rt) if rt else None),
@@ -3267,6 +3307,7 @@ class Handler(BaseHTTPRequestHandler):
             for sc in (cfg.get("solutions") or {}).values():
                 hidden.append(((sc or {}).get("settings") or {}).get("key"))
                 hidden.append(((sc or {}).get("settings") or {}).get("client_secret"))
+                hidden.append(((sc or {}).get("settings") or {}).get("password"))
             for v in hidden:  # never show passwords in the browser
                 if v and len(str(v)) >= 4:
                     txt = txt.replace(str(v), "•••")
@@ -3577,6 +3618,16 @@ class Handler(BaseHTTPRequestHandler):
                             st["url"] = "http://" + st["url"]
                         if ds.get("key"):
                             st["key"] = str(ds["key"]).strip()
+                    if sid == "docuware":
+                        for k in ("url", "organization", "user", "ca_pem"):
+                            if k in ds:
+                                st[k] = str(ds[k]).strip()
+                        if ds.get("password") and ds["password"] != "********":
+                            st["password"] = ds["password"]
+                        if ds.get("match") in ("email", "name"):
+                            st["match"] = ds["match"]
+                        if "insecure" in ds:
+                            st["insecure"] = bool(ds["insecure"])
                     if sid == "m365":
                         for k in ("tenant", "client_id"):
                             if k in ds:

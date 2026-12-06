@@ -1,0 +1,458 @@
+#!/usr/bin/env python3
+"""DocuWare for Open WebUI: a small MCP server (Streamable HTTP, JSON responses), read-only.
+
+Every call runs as the Open WebUI user who asked: Open WebUI signs the user (X-OpenWebUI-User-Jwt), the
+server finds that user in DocuWare (by e-mail or account name) and logs on as a trusted application user
+on his behalf (OAuth grant "trusted", on-premises DocuWare 7.10+). So DocuWare's own rights decide what
+the model sees. Python standard library only.
+
+Environment:
+  DW_URL            DocuWare Platform URL, e.g. https://dms.domain.local/DocuWare/Platform
+  DW_USER/DW_PASS   trusted application user (DocuWare: trusted user right)
+  DW_ORG            organization name (optional, only with several organizations)
+  DW_MATCH          email (default) | name: how an Open WebUI user is found in DocuWare
+  DW_CA             PEM file with the CA of DocuWare's certificate (optional)
+  DW_INSECURE       1: no certificate check (only for tests)
+  DW_KEY            key Open WebUI sends as Bearer
+  DW_JWT_SECRET     FORWARD_USER_INFO_HEADER_JWT_SECRET of Open WebUI
+  DW_PORT           port (8000)
+"""
+import base64
+import hashlib
+import hmac
+import json
+import os
+import re
+import ssl
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+ENV = os.environ.get
+URL = re.sub(r"(?i)(/docuware/platform).*$", r"\1", (ENV("DW_URL") or "").rstrip("/"))
+USER, PASS, ORG = ENV("DW_USER") or "", ENV("DW_PASS") or "", ENV("DW_ORG") or ""
+MATCH = ENV("DW_MATCH") or "email"
+KEY = ENV("DW_KEY") or ""
+JWT_SECRET = ENV("DW_JWT_SECRET") or ""
+PORT = int(ENV("DW_PORT") or 8000)
+CLIENT_ID = "docuware.platform.net.client"
+VERSION = "1.0"
+
+if ENV("DW_INSECURE") == "1":
+    CTX = ssl._create_unverified_context()  # noqa: S323 - explicit test switch
+else:
+    CTX = ssl.create_default_context(cafile=ENV("DW_CA") or None) if ENV("DW_CA") else ssl.create_default_context()
+    if ENV("DW_CA"):
+        CTX.load_default_certs()
+
+LOCK = threading.Lock()
+_token_endpoint = ""
+_tokens: dict = {}      # DocuWare user -> (expires, token)
+_users = (0.0, [])      # (time, users of the organization)
+
+
+def log(msg: str) -> None:
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+class DWError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# DocuWare
+# ---------------------------------------------------------------------------
+
+def http(url: str, data: bytes | None = None, headers: dict | None = None, method: str | None = None,
+         timeout: int = 60) -> tuple[int, bytes, str]:
+    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout, context=CTX) as r:
+            return r.status, r.read(), r.headers.get("Content-Type", "")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), e.headers.get("Content-Type", "")
+    except (urllib.error.URLError, OSError) as e:
+        raise DWError(f"DocuWare nicht erreichbar ({getattr(e, 'reason', e)})") from None
+
+
+def token_endpoint() -> str:
+    global _token_endpoint
+    if _token_endpoint:
+        return _token_endpoint
+    code, body, _ = http(URL + "/Home/IdentityServiceInfo", headers={"Accept": "application/json"})
+    if code != 200:
+        raise DWError(f"Identity Service nicht gefunden ({code})")
+    ids = json.loads(body).get("IdentityServiceUrl", "").rstrip("/")
+    code, body, _ = http(ids + "/.well-known/openid-configuration", headers={"Accept": "application/json"})
+    if code != 200:
+        raise DWError(f"Identity Service antwortet nicht ({code})")
+    _token_endpoint = json.loads(body)["token_endpoint"]
+    return _token_endpoint
+
+
+def get_token(dw_user: str) -> str:
+    """Access token as dw_user (trusted user logon); empty dw_user: the trusted user himself."""
+    with LOCK:
+        hit = _tokens.get(dw_user)
+        if hit and hit[0] > time.time() + 60:
+            return hit[1]
+    form = {"grant_type": "trusted" if dw_user else "password", "scope": "docuware.platform",
+            "client_id": CLIENT_ID, "username": USER, "password": PASS}
+    if dw_user:
+        form["impersonateName"] = dw_user
+    if ORG:
+        form["organization"] = ORG
+    code, body, _ = http(token_endpoint(), urllib.parse.urlencode(form).encode(),
+                         {"Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json"})
+    if code != 200:
+        detail = ""
+        try:
+            j = json.loads(body)
+            detail = j.get("error_description") or j.get("error") or ""
+        except ValueError:
+            pass
+        raise DWError(f"Anmeldung an DocuWare abgelehnt ({code} {detail})".strip())
+    j = json.loads(body)
+    with LOCK:
+        _tokens[dw_user] = (time.time() + int(j.get("expires_in") or 3600), j["access_token"])
+    return j["access_token"]
+
+
+def api(dw_user: str, path: str, body=None, accept: str = "application/json", raw: bool = False):
+    tok = get_token(dw_user)
+    data = json.dumps(body).encode() if body is not None else None
+    headers = {"Authorization": "Bearer " + tok, "Accept": accept}
+    if data is not None:
+        headers["Content-Type"] = "application/json"
+    code, out, ctype = http(URL + path, data, headers, "POST" if data is not None else "GET")
+    if code == 401:  # token revoked: once more with a new one
+        with LOCK:
+            _tokens.pop(dw_user, None)
+        headers["Authorization"] = "Bearer " + get_token(dw_user)
+        code, out, ctype = http(URL + path, data, headers, "POST" if data is not None else "GET")
+    if code >= 400:
+        msg = out[:300].decode("utf-8", "replace")
+        try:
+            msg = json.loads(out).get("Message") or msg
+        except ValueError:
+            pass
+        raise DWError(f"DocuWare {code}: {msg}")
+    if raw:
+        return out, ctype
+    return json.loads(out or b"{}")
+
+
+def dw_user_for(user: dict) -> str:
+    """The DocuWare account of an Open WebUI user: by e-mail, or the part before @ as account name."""
+    global _users
+    email = (user.get("email") or "").strip().lower()
+    if not email:
+        raise DWError("Open WebUI hat keine E-Mail-Adresse des Benutzers mitgeschickt.")
+    if MATCH == "name":
+        return email.split("@", 1)[0]
+    with LOCK:
+        t, users = _users
+    if time.time() - t > 600:
+        data = api("", "/Organization/Users")
+        users = data.get("User") or data.get("Users") or []
+        with LOCK:
+            _users = (time.time(), users)
+    for u in users:
+        if (u.get("EMail") or "").strip().lower() == email:
+            return u.get("Name") or ""
+    raise DWError(f"Kein DocuWare-Benutzer mit der E-Mail-Adresse {email}.")
+
+
+# ---------------------------------------------------------------------------
+# values and texts
+# ---------------------------------------------------------------------------
+
+def value_of(field: dict):
+    if field.get("IsNull"):
+        return None
+    v = field.get("Item")
+    kind = field.get("ItemElementName") or ""
+    if isinstance(v, str):
+        m = re.match(r"/Date\((-?\d+)", v)
+        if m:
+            d = datetime.fromtimestamp(int(m.group(1)) / 1000, tz=timezone.utc)
+            return d.strftime("%Y-%m-%d") if kind == "Date" else d.strftime("%Y-%m-%d %H:%M")
+    if isinstance(v, dict) and "Item" in v:  # keywords
+        return ", ".join(str(x) for x in v.get("Item") or [])
+    return v
+
+
+def fields_of(doc: dict, everything: bool = False) -> dict:
+    out = {}
+    for f in doc.get("Fields") or []:
+        if f.get("SystemField") and not everything and f.get("FieldName") not in ("DWSTOREDATETIME", "DWDOCID"):
+            continue
+        v = value_of(f)
+        if v not in (None, ""):
+            out[f.get("FieldLabel") or f.get("FieldName")] = v
+    return out
+
+
+def words(node) -> list[str]:
+    out = []
+    if isinstance(node, dict):
+        if node.get("$type") == "Word" and node.get("Value"):
+            return [str(node["Value"])]
+        for v in node.values():
+            out += words(v)
+    elif isinstance(node, list):
+        for v in node:
+            out += words(v)
+    return out
+
+
+def textshot_text(data: dict) -> str:
+    lines = []
+    for page in data.get("Pages") or []:
+        for item in page.get("Items") or []:
+            if item.get("$type") != "TextZone":
+                continue
+            for ln in item.get("Ln") or []:
+                w = words(ln)
+                if w:
+                    lines.append(" ".join(w))
+            lines.append("")
+        lines.append("")
+    return "\n".join(lines).strip()
+
+
+def open_link(cabinet: str, doc_id) -> str:
+    return f"{URL}/WebClient/Integration?p=V&fc={urllib.parse.quote(cabinet)}&did={doc_id}"
+
+
+# ---------------------------------------------------------------------------
+# tools
+# ---------------------------------------------------------------------------
+
+def cabinets(dw_user: str) -> list[dict]:
+    data = api(dw_user, "/FileCabinets")
+    return [{"id": c.get("Id"), "name": c.get("Name")} for c in data.get("FileCabinet") or []
+            if not c.get("IsBasket")]
+
+
+def t_cabinets(dw_user: str, args: dict):
+    return {"archive": cabinets(dw_user)}
+
+
+def t_fields(dw_user: str, args: dict):
+    fc = args["archiv_id"]
+    data = api(dw_user, f"/FileCabinets/{urllib.parse.quote(fc)}")
+    return {"felder": [{"name": f.get("DBFieldName"), "bezeichnung": f.get("DisplayName"), "typ": f.get("DWFieldType")}
+                       for f in data.get("Fields") or [] if f.get("Scope") != "System" and not f.get("SystemField")]}
+
+
+def t_search(dw_user: str, args: dict):
+    text = (args.get("suchtext") or "").strip()
+    filt = args.get("felder") or {}
+    limit = max(1, min(int(args.get("anzahl") or 10), 50))
+    cond = []
+    if text:
+        cond.append({"DBName": "DocuWareFulltext", "Value": [text]})
+    for k, v in filt.items():
+        cond.append({"DBName": k, "Value": [str(v)]})
+    if args.get("von") or args.get("bis"):
+        cond.append({"DBName": "DWSTOREDATETIME", "Value": [args.get("von") or "", args.get("bis") or ""]})
+    if not cond:
+        raise DWError("Bitte einen Suchtext oder Feldwerte angeben.")
+    wanted = args.get("archiv_id")
+    fcs = [c for c in cabinets(dw_user) if not wanted or c["id"] == wanted or c["name"] == wanted]
+    hits, errors = [], []
+    for fc in fcs:
+        if len(hits) >= limit:
+            break
+        q = {"Condition": cond, "Operation": "And", "Count": limit - len(hits), "Start": 0,
+             "SortOrder": [{"Field": "DWSTOREDATETIME", "Direction": "Desc"}], "ForceRefresh": True}
+        try:
+            data = api(dw_user, f"/FileCabinets/{urllib.parse.quote(fc['id'])}/Query/DialogExpression", q)
+        except DWError as e:
+            errors.append(f"{fc['name']}: {e}")
+            continue
+        for d in data.get("Items") or []:
+            hits.append({"archiv": fc["name"], "archiv_id": fc["id"], "dokument_id": d.get("Id"),
+                         "titel": d.get("Title") or "", "felder": fields_of(d),
+                         "link": open_link(fc["id"], d.get("Id"))})
+    out = {"treffer": hits[:limit]}
+    if errors and not hits:
+        out["hinweise"] = errors[:5]
+    return out
+
+
+def t_document(dw_user: str, args: dict):
+    fc, did = args["archiv_id"], args["dokument_id"]
+    maxc = max(1000, min(int(args.get("max_zeichen") or 20000), 100000))
+    doc = api(dw_user, f"/FileCabinets/{urllib.parse.quote(fc)}/Documents/{urllib.parse.quote(str(did))}")
+    out = {"titel": doc.get("Title") or "", "felder": fields_of(doc), "seiten": doc.get("TotalPages"),
+           "link": open_link(fc, did), "text": ""}
+    if args.get("text", True):
+        parts = []
+        for s in doc.get("Sections") or []:
+            try:
+                ts = api(dw_user, f"/FileCabinets/{urllib.parse.quote(fc)}/Sections/{urllib.parse.quote(s['Id'])}/Textshot")
+                parts.append(textshot_text(ts))
+            except DWError as e:
+                parts.append(f"[kein Text für {s.get('OriginalFileName') or s.get('Id')}: {e}]")
+            if sum(len(p) for p in parts) > maxc:
+                break
+        text = "\n\n".join(p for p in parts if p)
+        out["text"] = text[:maxc] + ("\n[… gekürzt]" if len(text) > maxc else "")
+        if not text:
+            out["text"] = "[DocuWare hat für dieses Dokument keinen Volltext (OCR)]"
+    return out
+
+
+TOOLS = {
+    "docuware_archive": (t_cabinets, "Listet die DocuWare-Archive (File Cabinets), auf die der Benutzer zugreifen darf.",
+                         {"type": "object", "properties": {}}),
+    "docuware_felder": (t_fields, "Zeigt die Indexfelder eines Archivs (Name, Bezeichnung, Typ), um gezielt nach "
+                        "Feldwerten zu suchen.",
+                        {"type": "object", "properties": {"archiv_id": {"type": "string"}}, "required": ["archiv_id"]}),
+    "docuware_suche": (t_search, "Sucht Dokumente in DocuWare per Volltext und/oder Indexfeldern (z. B. Lieferant, "
+                       "Rechnungsnummer), neueste zuerst. Ohne archiv_id in allen Archiven. Liefert Archiv, "
+                       "Dokument-ID, Titel, Indexwerte und einen Link zum Öffnen in DocuWare.",
+                       {"type": "object", "properties": {
+                           "suchtext": {"type": "string", "description": "Volltextsuche, z. B. Firmenname oder Nummer"},
+                           "archiv_id": {"type": "string", "description": "optional: Id oder Name des Archivs"},
+                           "felder": {"type": "object", "description": "optional: Feldname (DB-Name) -> Wert, "
+                                      "Platzhalter * erlaubt", "additionalProperties": {"type": "string"}},
+                           "von": {"type": "string", "description": "optional: abgelegt ab (JJJJ-MM-TT)"},
+                           "bis": {"type": "string", "description": "optional: abgelegt bis (JJJJ-MM-TT)"},
+                           "anzahl": {"type": "integer", "description": "höchstens so viele Treffer (Standard 10)"}}}),
+    "docuware_dokument": (t_document, "Liest ein Dokument: alle Indexwerte und den erkannten Text (OCR) des Inhalts.",
+                          {"type": "object", "properties": {
+                              "archiv_id": {"type": "string"}, "dokument_id": {"type": "string"},
+                              "text": {"type": "boolean", "description": "Volltext mitliefern (Standard ja)"},
+                              "max_zeichen": {"type": "integer", "description": "Textlänge begrenzen (Standard 20000)"}},
+                           "required": ["archiv_id", "dokument_id"]}),
+}
+
+
+# ---------------------------------------------------------------------------
+# HTTP / MCP
+# ---------------------------------------------------------------------------
+
+def b64url(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def verify_jwt(token: str) -> dict:
+    try:
+        head, body, sig = token.split(".")
+        if json.loads(b64url(head)).get("alg") != "HS256":
+            raise ValueError("alg")
+        want = hmac.new(JWT_SECRET.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
+        if not hmac.compare_digest(want, b64url(sig)):
+            raise ValueError("Signatur")
+        claims = json.loads(b64url(body))
+        if int(claims.get("exp") or 0) < time.time() - 30:
+            raise ValueError("abgelaufen")
+        return {"id": str(claims.get("sub")), "email": claims.get("email") or "", "name": claims.get("name") or ""}
+    except (ValueError, KeyError, TypeError) as e:
+        raise PermissionError(f"Benutzerkennung von Open WebUI ungültig ({e})")
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "formica-docuware/" + VERSION
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, fmt, *a):
+        pass
+
+    def _send(self, code: int, obj=None, extra: dict | None = None) -> None:
+        data = b"" if obj is None else json.dumps(obj, ensure_ascii=False).encode()
+        self.send_response(code)
+        if obj is not None:
+            self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        for k, v in (extra or {}).items():
+            self.send_header(k, v)
+        self.end_headers()
+        if data:
+            self.wfile.write(data)
+
+    def do_GET(self):
+        if self.path.split("?")[0] in ("/", "/health"):
+            return self._send(200, {"ok": True, "docuware": URL})
+        self._send(405, {"error": "nur POST /mcp"})
+
+    def do_DELETE(self):
+        self._send(200, {})
+
+    def do_POST(self):
+        if self.path.split("?")[0].rstrip("/") != "/mcp":
+            return self._send(404, {"error": "unbekannt"})
+        if not hmac.compare_digest((self.headers.get("Authorization") or "").encode(), f"Bearer {KEY}".encode()):
+            return self._send(401, {"error": "Schlüssel fehlt oder falsch"})
+        try:
+            msg = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+        except ValueError:
+            return self._send(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON"}})
+        if isinstance(msg, list):
+            res = [r for r in (self.rpc(m) for m in msg) if r is not None]
+            return self._send(200, res) if res else self._send(202)
+        res = self.rpc(msg)
+        if res is None:
+            return self._send(202)
+        extra = {"Mcp-Session-Id": "formica-docuware"} if msg.get("method") == "initialize" else {}
+        self._send(200, res, extra)
+
+    def rpc(self, m: dict):
+        mid, method, params = m.get("id"), m.get("method"), m.get("params") or {}
+        if mid is None:  # notification
+            return None
+
+        def ok(result):
+            return {"jsonrpc": "2.0", "id": mid, "result": result}
+        if method == "initialize":
+            return ok({"protocolVersion": params.get("protocolVersion") or "2025-03-26",
+                       "capabilities": {"tools": {"listChanged": False}},
+                       "serverInfo": {"name": "DocuWare", "version": VERSION},
+                       "instructions": "DocuWare-Dokumentenarchiv (nur lesen). Erst docuware_suche, dann "
+                                       "docuware_dokument für Inhalt und Indexwerte. Links zu Dokumenten angeben."})
+        if method == "ping":
+            return ok({})
+        if method == "tools/list":
+            return ok({"tools": [{"name": n, "description": d, "inputSchema": s} for n, (_f, d, s) in TOOLS.items()]})
+        if method == "tools/call":
+            name, args = params.get("name"), params.get("arguments") or {}
+            if name not in TOOLS:
+                return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unbekanntes Werkzeug {name}"}}
+            try:
+                user = self.user()
+                dw_user = dw_user_for(user)
+                result = TOOLS[name][0](dw_user, args)
+                log(f"{name} für {user.get('email')} als {dw_user}")
+                return ok({"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=1)}]})
+            except (DWError, PermissionError, KeyError, ValueError) as e:
+                log(f"{name}: {e}")
+                return ok({"content": [{"type": "text", "text": f"Fehler: {e}"}], "isError": True})
+        return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unbekannt: {method}"}}
+
+    def user(self) -> dict:
+        tok = self.headers.get("X-OpenWebUI-User-Jwt")
+        if JWT_SECRET:
+            if not tok:
+                raise PermissionError("Open WebUI schickt keine Benutzerkennung.")
+            return verify_jwt(tok)
+        return {"id": self.headers.get("X-OpenWebUI-User-Id") or "",
+                "email": self.headers.get("X-OpenWebUI-User-Email") or ""}
+
+
+def main() -> None:
+    if not (URL and USER and PASS and KEY):
+        sys.exit("DW_URL, DW_USER, DW_PASS und DW_KEY sind nötig")
+    log(f"DocuWare-MCP {VERSION} für {URL}, Zuordnung per {MATCH}, Port {PORT}")
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

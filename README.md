@@ -20,6 +20,7 @@ Formica (lateinisch „Ameise“) ist das Gegenstück zu [MyrmidLM](https://gith
 | Hindsight (optional) | Langzeitgedächtnis für Hermes, eine Bank je Benutzer |
 | Interaktive Antworten (optional) | Generative UI mit OpenUI: Diagramme, Tabellen und Formulare im Chat |
 | Microsoft 365 (optional) | Outlook, Kalender, OneDrive und SharePoint im Chat, je Benutzer mit eigenen Rechten, nur lesend |
+| DocuWare (optional) | Archiv im Chat durchsuchen und lesen, je Benutzer mit seinen DocuWare-Rechten, nur lesend |
 | Hermes Agent (optional) | KI-Agent von Nous Research im Chat als eigenes Modell; ein Hermes-Profil (Gedächtnis, Skills, Sitzungen) je Open-WebUI-Benutzer, bereitgestellt oder als vorhandener Hermes angebunden |
 | Dateien erzeugen (optional) | Excel, Word, PDF und CSV aus dem Chat |
 | Bilder erzeugen (optional) | Stable Diffusion über stable-diffusion.cpp oder einen externen Dienst |
