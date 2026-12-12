@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.8.1
+- **n8n-Workflows als Werkzeuge im Chat**: Bei der Lösung n8n lassen sich Workflows mit einem MCP Server Trigger eintragen (Name, Production URL, Bearer-Token, Gruppen, Beschreibung). Formica richtet sie in Open WebUI als Werkzeuge ein, für alle oder nur für bestimmte Gruppen (Namen werden in Open WebUI-Gruppen-IDs aufgelöst). Benutzer brauchen kein n8n-Konto und sehen nur das Werkzeug. Adressen des eigenen n8n leitet Formica intern weiter; Open WebUI schickt Name und E-Mail des Benutzers signiert mit.
+
 ## 0.8.0
 - **DocuWare** (neue Lösung): Dokumente im DocuWare-Archiv im Chat suchen (Volltext, Indexfelder, Ablagedatum) und lesen (Indexwerte, erkannter Text, Link zum Öffnen in DocuWare), nur lesend. Eigener kleiner MCP-Server (Python-Standardbibliothek), den Formica in Open WebUI einbindet. Jede Anfrage läuft als der fragende Benutzer: Anmeldung über einen vertrauenswürdigen Anwendungsbenutzer im Namen des Benutzers (DocuWare im eigenen Haus ab 7.10), Zuordnung per E-Mail aus Open WebUI, signiert. Internes CA-Zertifikat hinterlegbar.
 

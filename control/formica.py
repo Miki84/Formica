@@ -402,6 +402,8 @@ def public_config(cfg: dict) -> dict:
         for k in ("key", "client_secret", "password"):
             if st.get(k):
                 st[k], st[k + "_set"] = "", True
+        if isinstance(st.get("tools"), list):
+            st["tools"] = [{**t, "key": ""} for t in st["tools"] if isinstance(t, dict)]
         sc["settings"] = st
         sols[sid] = sc
     out["solutions"] = sols
@@ -455,10 +457,12 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                            "terminal": "admins", "url": "", "key": "", "mapping": "", "fallback": "deny"},
                 "hindsight": {"mode": "deploy", "model": "", "reranker": "local", "url": "", "key": ""},
                 "genui": {"source": "local", "default_on": True},
-                # an own Entra app (empty: the one of the user sign-in), read-only areas
+                # workflows with an MCP Server Trigger, offered as tools in the chat: name, url, key, groups
+                "n8n": {"tools": []},
                 # trusted application user of DocuWare (on-premises 7.10+); users matched by e-mail or account name
                 "docuware": {"url": "", "organization": "", "user": "", "password": "", "match": "email",
                              "ca_pem": "", "insecure": False},
+                # an own Entra app (empty: the one of the user sign-in), read-only areas
                 "m365": {"tenant": "", "client_id": "", "client_secret": "",
                          "mail": True, "calendar": True, "files": True},
                 }.get(sid, {})
@@ -676,6 +680,9 @@ def validate(cfg: dict) -> list[str]:
     for c in custom_solutions(cfg):
         if not re.match(r"^[a-z0-9][a-z0-9_.\-/:@]*$", c.get("image", "")):
             errs.append(f"Eigene Lösung {c['id']}: ungültiges Image")
+    for t in solution_conf(cfg, "n8n")["settings"].get("tools") or [] if solution_conf(cfg, "n8n")["enabled"] else []:
+        if t.get("name") and not re.match(r"^https?://", t.get("url") or ""):
+            errs.append(f"n8n-Werkzeug „{t['name']}“: MCP-Adresse des Workflows angeben (Production URL des MCP Server Trigger).")
     if solution_conf(cfg, "docuware")["enabled"]:
         dw = solution_conf(cfg, "docuware")["settings"]
         if not re.search(r"(?i)^https?://.+/docuware/platform", dw.get("url") or ""):
@@ -859,6 +866,42 @@ def m365_areas(cfg: dict) -> list[str]:
 
 def m365_redirect(cfg: dict) -> str:
     return webui_url(cfg) + f"/oauth/clients/mcp:{M365_ID}/callback"
+
+
+OWUI_GROUPS = HOME / "owui-groups.json"  # Open WebUI group name -> id, read by n8n_tools_sync
+
+
+def owui_groups() -> dict:
+    try:
+        return json.loads(OWUI_GROUPS.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def n8n_tools(cfg: dict) -> list[dict]:
+    """The n8n workflows offered as tools: only complete entries, with the address Open WebUI uses."""
+    out = []
+    for i, t in enumerate(solution_conf(cfg, "n8n")["settings"].get("tools") or []):
+        url = (t.get("url") or "").strip()
+        if not url or not t.get("name"):
+            continue
+        p = urllib.parse.urlparse(url)
+        if p.path.startswith(("/mcp/", "/mcp-test/")) and (p.hostname or "") in (
+                sub_host(cfg, "n8n"), cfg["general"]["host"], "localhost", "n8n"):
+            # this server's n8n: inside the network, not through the proxy
+            url = "http://n8n:5678" + p.path
+        groups = [g.strip() for g in (t.get("groups") or "").split(",") if g.strip()]
+        out.append({"id": f"n8n-{i + 1}", "name": t["name"].strip(), "url": url, "key": t.get("key") or "",
+                    "desc": (t.get("desc") or "").strip(), "groups": groups})
+    return out
+
+
+def n8n_grants(groups: list[str]) -> list[dict]:
+    if not groups:
+        return [{"principal_type": "user", "principal_id": "*", "permission": "read"}]
+    ids = owui_groups()
+    # unknown groups give nobody access (only admins see the tool) until they exist in Open WebUI
+    return [{"principal_type": "group", "principal_id": ids[g], "permission": "read"} for g in groups if g in ids]
 
 
 M365_STATE = HOME / "m365.json"
@@ -1212,6 +1255,16 @@ def render_compose(cfg: dict) -> dict:
             "info": {"id": M365_ID, "name": "Microsoft 365",
                      "description": "Outlook-Mails, Kalender, OneDrive und SharePoint des angemeldeten Benutzers lesen",
                      "oauth_client_info": m365["client_info"]}})
+    if "n8n" in active:
+        for t in n8n_tools(cfg):
+            tool_servers.append({
+                "type": "mcp", "url": t["url"], "path": "", "auth_type": "bearer" if t["key"] else "none",
+                "key": t["key"], "config": {"enable": True, "access_grants": n8n_grants(t["groups"])},
+                "info": {"id": t["id"], "name": t["name"],
+                         "description": t["desc"] or f"n8n-Workflow „{t['name']}“"}})
+        if n8n_tools(cfg):  # the workflow may want to know who asks (name, e-mail; signed)
+            webui_env.update({"ENABLE_FORWARD_USER_INFO_HEADERS": "true",
+                              "FORWARD_USER_INFO_HEADER_JWT_SECRET": s["hermes_jwt"]})
     if "docuware" in active:
         tool_servers.append({
             "type": "mcp", "url": "http://docuware:8000/mcp", "path": "", "auth_type": "bearer",
@@ -1680,6 +1733,8 @@ def apply_stack(pull: bool = False) -> bool:
         steps.append(skills_sync)
     if solution_conf(cfg, "m365")["enabled"]:
         steps.append(m365_sync)
+    if solution_conf(cfg, "n8n")["enabled"] and n8n_tools(cfg):
+        steps.append(n8n_tools_sync)
     if pull:  # freshly pulled: compare again
         steps.append(lambda log: (check_images(force=True), True)[1])
     def done():
@@ -1886,6 +1941,38 @@ def openui_sync(log) -> bool:
 # --------------------------------------------------------------------------
 # Microsoft 365: register Open WebUI as OAuth client of the M365 server
 # --------------------------------------------------------------------------
+
+def n8n_tools_sync(log) -> bool:
+    """Read the ids of the Open WebUI groups the n8n tools are limited to; restart Open WebUI if they changed."""
+    cfg = load_config()
+    wanted = sorted({g for t in n8n_tools(cfg) for g in t["groups"]})
+    if not wanted:
+        return True
+    try:
+        token = owui_admin_token(cfg, log, "n8n-Werkzeuge")
+        if not token:
+            return True
+        code, body = owui_call(token, "GET", "/api/v1/groups/")
+        if code != 200:
+            raise RuntimeError(f"Gruppen lesen: {code} {body[:200]}")
+        ids = {g.get("name"): g.get("id") for g in json.loads(body or "[]") if g.get("name") and g.get("id")}
+        missing = [g for g in wanted if g not in ids]
+        if missing:
+            log("n8n-Werkzeuge: diese Gruppen gibt es in Open WebUI (noch) nicht: " + ", ".join(missing)
+                + " – bis dahin sehen nur Admins diese Werkzeuge.")
+        new = {g: ids[g] for g in wanted if g in ids}
+        if new != {g: v for g, v in owui_groups().items() if g in wanted}:
+            OWUI_GROUPS.write_text(json.dumps({**owui_groups(), **new}, indent=1))
+            render(cfg)
+            code, out = run(compose_cmd("up", "-d", "open-webui"), timeout=300)
+            if code != 0:
+                raise RuntimeError("Open WebUI neu starten: " + out.strip()[-300:])
+            log("n8n-Werkzeuge: Gruppen zugeordnet, Open WebUI neu gestartet")
+    except Exception as e:  # noqa: BLE001 - the tools then stay admin-only
+        log(f"n8n-Werkzeuge: {e}")
+        event(f"n8n-Werkzeuge: {e}", "warn")
+    return True
+
 
 def m365_sync(log) -> bool:
     """Once per app/address: Open WebUI registers itself at the M365 server (dynamic client registration,
@@ -2500,7 +2587,9 @@ def solutions_status(cfg: dict) -> list[dict]:
         out.append({"id": cat["id"], "label": cat["label"], "desc": cat["desc"], "icon": cat["icon"],
                     "core": bool(cat.get("core")), "custom": False, "enabled": sc["enabled"],
                     "routing": sc["routing"] if cat.get("web") else None,
-                    "settings": {**{k: (("********" if v else "") if k in ("client_secret", "password") else v)
+                    "settings": {**{k: (("********" if v else "") if k in ("client_secret", "password") else
+                                        [{**t, "key": "********" if t.get("key") else ""} for t in v]
+                                        if k == "tools" and isinstance(v, list) else v)
                                     for k, v in sc["settings"].items() if k != "key"},
                                  **({"key_set": bool(sc["settings"].get("key"))} if "key" in sc["settings"] else {})},
                     "url": webui_url(cfg) if cat["id"] == "chat" else (route_url(cfg, rt) if rt else None),
@@ -3308,6 +3397,8 @@ class Handler(BaseHTTPRequestHandler):
                 hidden.append(((sc or {}).get("settings") or {}).get("key"))
                 hidden.append(((sc or {}).get("settings") or {}).get("client_secret"))
                 hidden.append(((sc or {}).get("settings") or {}).get("password"))
+                hidden.extend(t.get("key") for t in ((sc or {}).get("settings") or {}).get("tools") or []
+                              if isinstance(t, dict))
             for v in hidden:  # never show passwords in the browser
                 if v and len(str(v)) >= 4:
                     txt = txt.replace(str(v), "•••")
@@ -3618,6 +3709,19 @@ class Handler(BaseHTTPRequestHandler):
                             st["url"] = "http://" + st["url"]
                         if ds.get("key"):
                             st["key"] = str(ds["key"]).strip()
+                    if sid == "n8n" and isinstance(ds.get("tools"), list):
+                        old = st.get("tools") or []
+                        tools = []
+                        for i, t in enumerate(ds["tools"][:30]):
+                            if not isinstance(t, dict):
+                                continue
+                            key = t.get("key") or ""
+                            o = t.get("orig")
+                            if key == "********":  # unchanged: keep the stored key of that same entry
+                                key = (old[o].get("key") or "") if isinstance(o, int) and 0 <= o < len(old) else ""
+                            tools.append({k: str(t.get(k) or "").strip() for k in ("name", "url", "groups", "desc")}
+                                         | {"key": key.strip()})
+                        st["tools"] = tools
                     if sid == "docuware":
                         for k in ("url", "organization", "user", "ca_pem"):
                             if k in ds:

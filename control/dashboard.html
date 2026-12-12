@@ -164,6 +164,7 @@
   .chk .dot { margin-top: 6px; }
   .img-row { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; padding: 3px 0; border-bottom: 1px solid var(--line); }
   .img-row:last-child { border-bottom: 0; }
+  .n8n-tool { padding-bottom: 6px; margin-bottom: 6px; border-bottom: 1px dashed rgba(128,128,128,.3); }
   .img-row > span:first-child { white-space: nowrap; }
   .img-row > span:last-child { text-align: right; }
   .upd { font-size: 11px; padding: 1px 7px; border-radius: 999px; background: var(--c0); color: #0f1e28; margin-left: 6px; white-space: nowrap; }
@@ -1091,6 +1092,19 @@ async function loadSolutions() {
         <input type="password" data-hs="key" class="hs-connect" placeholder="${st.key_set ? "Key gespeichert" : "API-Key (falls gesetzt)"}" style="max-width:200px">
         <button class="btn small" onclick="solHindsight()">Speichern</button></div>
       <p class="hint" style="margin-top:6px">Ist Hermes Agent aktiv, nutzt er Hindsight automatisch als Gedächtnis: jedes Hermes-Profil (also jeder Benutzer) bekommt seine eigene Bank <code>hermes-&lt;profil&gt;</code>. Hindsight legt sie an, sobald Hermes nach der ersten Antwort an diesen Benutzer etwas speichert; vorher ist die Bankliste leer. Danach dauert die Auswertung je Gespräch etwas, weil das Sprachmodell daraus Fakten zieht. Sprachmodell und Embeddings kommen von MyrmidLM bzw. Formica.${x.enabled && st.mode !== "connect" ? ` Oberfläche: Zugangsschlüssel <code>${esc(x.ui_key || "")}</code>` : ""}</p>` : "";
+    const n8nRow = (t, i) => `<div class="opts n8n-tool" data-i="${i}">
+        <input type="text" data-nt="name" placeholder="Name im Chat, z. B. Ticket anlegen" value="${esc(t.name || "")}">
+        <input type="text" data-nt="url" style="min-width:280px" placeholder="Production URL des MCP Server Trigger" value="${esc(t.url || "")}">
+        <input type="password" data-nt="key" placeholder="${t.key ? "gespeichert" : "Bearer-Token (falls gesetzt)"}" value="" data-old="${t.key ? "1" : ""}">
+        <input type="text" data-nt="groups" placeholder="Gruppen (leer = alle)" value="${esc(t.groups || "")}">
+        <input type="text" data-nt="desc" placeholder="Beschreibung für das Modell (optional)" value="${esc(t.desc || "")}">
+        <button class="btn small" onclick="this.parentElement.remove()">Entfernen</button></div>`;
+    const n8nTools = x.id === "n8n" ? `<div style="margin-top:8px"><div class="small muted" style="margin-bottom:4px">Werkzeuge für den Chat</div>
+      <div id="n8n-tools">${(st.tools || []).map(n8nRow).join("")}</div>
+      <div class="opts"><button class="btn small" onclick="n8nAdd()">Werkzeug hinzufügen</button><button class="btn small" onclick="solN8n()">Speichern</button></div>
+      <p class="hint" style="margin-top:6px">Workflows mit einem „MCP Server Trigger“ erscheinen in Open WebUI als Werkzeug (Werkzeug-Symbol im Chat). Die Benutzer sehen nur das Werkzeug, nicht den Workflow, und brauchen kein n8n-Konto. In n8n beim Trigger „Bearer Auth“ wählen und dasselbe Token hier eintragen; die Production URL gilt erst, wenn der Workflow aktiv ist. Adressen dieses n8n leitet Formica intern weiter.<br>
+      Gruppen: Namen der Gruppen in Open WebUI (bei Entra-Anmeldung die übernommenen Gruppen), durch Komma getrennt; leer heißt alle Benutzer. Gibt es eine Gruppe noch nicht, sehen das Werkzeug nur Admins.<br>
+      Der Workflow läuft mit den Zugangsdaten, die in n8n hinterlegt sind, nicht mit den Rechten des einzelnen Benutzers. Open WebUI schickt bei jedem Aufruf Name und E-Mail des Benutzers mit (signiert), falls der Workflow das braucht.</p></div>` : "";
     const docuware = x.id === "docuware" ? `<div class="opts"><span class="small muted">DocuWare</span>
         <input type="text" data-dw="url" style="min-width:330px" placeholder="https://dms.domain.local/DocuWare/Platform" value="${esc(st.url || "")}">
         <input type="text" data-dw="organization" placeholder="Organisation (nur bei mehreren)" value="${esc(st.organization || "")}"></div>
@@ -1138,7 +1152,7 @@ async function loadSolutions() {
         ${custom}
         <label class="toggle" title="${x.core ? "Kern von Formica, immer aktiv" : x.enabled ? "Deaktivieren" : "Aktivieren"}"><input type="checkbox" ${x.enabled ? "checked" : ""} ${x.core ? "disabled" : ""} onchange="solToggle('${x.id}', this.checked)"><i></i></label></div>
       ${x.enabled ? `<div class="members">${x.members.map((m) => `<span title="${esc(m.image)}"><span class="dot ${m.state === "running" || (m.state === "exited" && /-(init|model)$/.test(m.name)) ? "ok" : m.state === "aus" ? "" : "bad"}"></span>${esc(m.label)}</span>`).join("")}</div>` : ""}
-      ${routing}${whisper}${files}${images}${hermes}${hindsight}${genui}${m365}${docuware}</div>`;
+      ${routing}${whisper}${files}${images}${hermes}${hindsight}${genui}${m365}${docuware}${n8nTools}</div>`;
   }).join("");
   imVis(); hmVis(); hsVis();
 }
@@ -1179,6 +1193,32 @@ function hsVis() {
   document.querySelectorAll(".hs-connect").forEach((e) => e.classList.toggle("hidden", m.value !== "connect"));
 }
 $("s-list").addEventListener("change", (ev) => { if (ev.target.dataset.hs === "mode") hsVis(); });
+function n8nAdd() {
+  const box = $("n8n-tools");
+  const div = document.createElement("div");
+  div.innerHTML = `<div class="opts n8n-tool">
+    <input type="text" data-nt="name" placeholder="Name im Chat, z. B. Ticket anlegen">
+    <input type="text" data-nt="url" style="min-width:280px" placeholder="Production URL des MCP Server Trigger">
+    <input type="password" data-nt="key" placeholder="Bearer-Token (falls gesetzt)" data-old="">
+    <input type="text" data-nt="groups" placeholder="Gruppen (leer = alle)">
+    <input type="text" data-nt="desc" placeholder="Beschreibung für das Modell (optional)">
+    <button class="btn small" onclick="this.parentElement.remove()">Entfernen</button></div>`;
+  box.appendChild(div.firstElementChild);
+}
+async function solN8n() {
+  const tools = [...document.querySelectorAll(".n8n-tool")].map(row => {
+    const t = {};
+    row.querySelectorAll("[data-nt]").forEach(e => {
+      const k = e.dataset.nt;
+      t[k] = k === "key" ? (e.value || (e.dataset.old ? "********" : "")) : e.value;
+    });
+    if (row.dataset.i !== undefined) t.orig = Number(row.dataset.i);
+    return t;
+  }).filter(t => t.name || t.url);
+  const r = await api("/api/solution/n8n", { settings: { tools } });
+  if (!r.ok) return alert(r.error);
+  await apply(false);
+}
 async function solDocuware() {
   const settings = {};
   document.querySelectorAll("[data-dw]").forEach(e => {
