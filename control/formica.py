@@ -239,6 +239,9 @@ DEFAULTS = {
         "admin_port": 8443,
         "admin_sub": "formica",
     },
+    "cleanup": {
+        "auto": True,            # after "Images aktualisieren", after a Formica update and when the disk runs full
+    },
     "backup": {
         "enabled": False,        # nightly by schedule
         "time": "02:30",
@@ -1783,6 +1786,8 @@ def apply_stack(pull: bool = False) -> bool:
         steps.append(m365_sync)
     if wanted_groups(cfg):
         steps.append(groups_sync)
+    if pull and cfg["cleanup"].get("auto", True):  # the containers run on the new images now
+        steps.append(cleanup_step)
     if pull:  # freshly pulled: compare again
         steps.append(lambda log: (check_images(force=True), True)[1])
     def done():
@@ -3043,6 +3048,155 @@ def check_update(force: bool = False) -> dict:
             "checked": _update["checked"], "git": (HOME / "app" / ".git").exists()}
 
 
+# --------------------------------------------------------------------------
+# Cleanup: old images
+# --------------------------------------------------------------------------
+# Every update pulls new images; the old ones stay on disk until removed. Formica only touches images of
+# its own repositories (and untagged leftovers, which nothing can use any more), never those of other
+# software on the same server, and never an image a container (running or stopped) still uses.
+
+CLEANUP_MARK = HOME / "cleanup-version"   # Formica version the last automatic cleanup ran for
+DISK_LOW_PCT, DISK_LOW_BYTES = 10, 5 * 1024 ** 3
+_disk_warned = {"t": 0.0}
+
+
+def _norm_ref(ref: str) -> str:
+    """postgres:17, docker.io/library/postgres:17 -> postgres:17; no tag -> :latest."""
+    ref = ref.removeprefix("docker.io/").removeprefix("library/")
+    if ":" not in ref.rsplit("/", 1)[-1]:
+        ref += ":latest"
+    return ref
+
+
+def _human(n: float) -> str:
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if n < 1024 or unit == "TB":
+            return f"{n:.1f} {unit}" if unit not in ("B", "KB") else f"{n:.0f} {unit}"
+        n /= 1024
+    return ""
+
+
+def cleanup_plan(cfg: dict | None = None) -> dict:
+    """What a cleanup would remove: old images of Formica's repositories and untagged images."""
+    cfg = cfg or load_config()
+    keep = {_norm_ref(r) for r in IMAGES.values()} | {_norm_ref(RCLONE)}
+    try:
+        keep |= {_norm_ref(sv["image"]) for sv in render_compose(cfg)["services"].values() if sv.get("image")}
+    except Exception:  # noqa: BLE001 - an incomplete configuration: the pinned images are kept anyway
+        pass
+    keep |= {"formica-control:local", "formica-control:previous", f"formica-control:{version()}"}
+    repos = {r.rsplit(":", 1)[0] for r in keep}
+    code, out = run(["docker", "ps", "-aq", "--no-trunc"], timeout=20)
+    if code != 0:
+        raise RuntimeError("Docker antwortet nicht: " + out.strip()[:200])
+    used: set[str] = set()
+    ids = out.split()
+    if ids:
+        code, out = run(["docker", "inspect", "--format", "{{.Image}}", *ids], timeout=60)
+        used = set(out.split()) if code == 0 else set()
+        if code != 0:
+            raise RuntimeError("Container konnten nicht gelesen werden: " + out.strip()[:200])
+    code, out = run(["docker", "image", "ls", "--no-trunc", "--format", "{{json .}}"], timeout=60)
+    if code != 0:
+        raise RuntimeError("Images konnten nicht gelesen werden: " + out.strip()[:200])
+    by_id: dict[str, list[str]] = {}
+    for line in out.splitlines():
+        try:
+            im = json.loads(line)
+        except ValueError:
+            continue
+        repo, tag = im.get("Repository", "<none>"), im.get("Tag", "<none>")
+        by_id.setdefault(im["ID"], []).append("" if repo == "<none>" or tag == "<none>" else _norm_ref(f"{repo}:{tag}"))
+    remove, sizes = [], {}
+    for iid, refs in by_id.items():
+        if iid in used:
+            continue
+        named = [r for r in refs if r]
+        if not named:  # untagged: an old build of a tag that has moved on
+            remove.append({"ref": iid, "label": "ohne Namen (alter Stand)", "id": iid})
+            continue
+        ours = [r for r in named if r.rsplit(":", 1)[0] in repos]
+        if not ours or any(r in keep for r in named) or len(ours) < len(named):
+            continue  # someone else's, still pinned, or also tagged for other software
+        for r in ours:
+            remove.append({"ref": r, "label": r, "id": iid})
+    gone = sorted({x["id"] for x in remove})
+    if gone:
+        code, out = run(["docker", "image", "inspect", "--format", "{{.Id}} {{.Size}}", *gone], timeout=60)
+        for line in out.splitlines():
+            i, _, n = line.partition(" ")
+            if n.isdigit():
+                sizes[i] = int(n)
+    total = sum(sizes.get(i, 0) for i in gone)
+    for x in remove:
+        x["size"] = _human(sizes.get(x["id"], 0))
+    cache = ""
+    code, out = run(["docker", "system", "df", "--format", "{{json .}}"], timeout=60)
+    for line in out.splitlines() if code == 0 else []:
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if d.get("Type") == "Build Cache":
+            cache = d.get("Reclaimable", "")
+    return {"images": [{k: x[k] for k in ("label", "size")} for x in remove], "_refs": [x["ref"] for x in remove],
+            "bytes": total, "size": _human(total), "build_cache": cache, "disk": disk_state()}
+
+
+def disk_state() -> dict:
+    du = shutil.disk_usage(HOME if HOME.exists() else "/")
+    pct = round(du.free * 100 / du.total, 1) if du.total else 100
+    return {"free": du.free, "total": du.total, "free_pct": pct, "free_h": _human(du.free),
+            "low": pct < DISK_LOW_PCT or du.free < DISK_LOW_BYTES}
+
+
+def cleanup_step(log) -> bool:
+    before = shutil.disk_usage(HOME if HOME.exists() else "/").free
+    try:
+        plan = cleanup_plan()
+    except Exception as e:  # noqa: BLE001
+        log(f"Aufräumen: {e}")
+        return False
+    refs = plan["_refs"]
+    n_ok = 0
+    for ref in refs:
+        code, out = run(["docker", "image", "rm", ref], timeout=120)
+        if code == 0:
+            n_ok += 1
+        else:  # e.g. just taken into use again: not an error for the whole cleanup
+            log(f"Aufräumen: {ref[:60]} bleibt: {out.strip()[:160]}")
+    code, out = run(["docker", "builder", "prune", "-f"], timeout=600)
+    if code != 0:
+        log(f"Aufräumen: Build-Cache: {out.strip()[:200]}")
+    freed = shutil.disk_usage(HOME if HOME.exists() else "/").free - before
+    msg = f"Aufgeräumt: {n_ok} alte Image(s) entfernt, {_human(max(freed, 0))} frei geworden"
+    log(msg)
+    event(msg)
+    return True
+
+
+def cleanup_watch() -> None:
+    """Automatic cleanup after a Formica update, and a check of the free disk space every 10 minutes."""
+    time.sleep(90)  # let a starting stack settle (and a running update finish)
+    while True:
+        try:
+            cfg = load_config()
+            auto = cfg["cleanup"].get("auto", True)
+            new_version = (CLEANUP_MARK.read_text().strip() if CLEANUP_MARK.exists() else "") != version()
+            d = disk_state()
+            if d["low"] and time.time() - _disk_warned["t"] > 3600:
+                _disk_warned["t"] = time.time()
+                event(f"Speicherplatz knapp: nur noch {d['free_h']} frei ({d['free_pct']} %)"
+                      + (" – Formica räumt alte Images auf" if auto else " – bitte „Aufräumen“ unter Übersicht → Updates"),
+                      "warn")
+            if auto and (new_version or d["low"]) and not JOB.running:
+                if JOB.start("Aufräumen (automatisch)", [cleanup_step]):
+                    CLEANUP_MARK.write_text(version() + "\n")
+        except Exception as e:  # noqa: BLE001 - try again next round
+            log(f"Aufräumen: {e}")
+        time.sleep(600)
+
+
 def self_update() -> tuple[bool, str]:
     """Runs app/update.sh in a helper container: it may replace this one."""
     if not (HOME / "app" / ".git").exists():
@@ -3430,6 +3584,13 @@ class Handler(BaseHTTPRequestHandler):
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             check_images(force=q.get("force") == ["1"])
             return self._json(200, {**image_updates(), "running": _IMG_RUNNING.is_set()})
+        if path == "/api/cleanup":
+            try:
+                plan = cleanup_plan()
+            except Exception as e:  # noqa: BLE001
+                return self._json(200, {"error": str(e), "disk": disk_state(), "auto": load_config()["cleanup"].get("auto", True)})
+            plan.pop("_refs", None)
+            return self._json(200, {**plan, "auto": load_config()["cleanup"].get("auto", True)})
         if path == "/api/update-log":
             f = HOME / "update.log"
             return self._json(200, {"log": f.read_text()[-20000:] if f.exists() else ""})
@@ -3683,6 +3844,15 @@ class Handler(BaseHTTPRequestHandler):
             if code == 0:
                 code, out = rclone(cfg["backup"], "lsf", rclone_path(cfg["backup"]), timeout=120)
             return self._json(200, {"ok": code == 0, "output": out.strip()[-600:]})
+        if path == "/api/cleanup":
+            if "auto" in data:
+                cfg = load_config()
+                cfg["cleanup"]["auto"] = bool(data["auto"])
+                save_config(cfg)
+                return self._json(200, {"ok": True})
+            if not JOB.start("Aufräumen", [cleanup_step]):
+                return self._json(409, {"error": "Es läuft bereits ein Vorgang."})
+            return self._json(200, {"ok": True})
         if path in ("/api/apply", "/api/update"):
             cfg = load_config()
             errs = validate(cfg)
@@ -3923,6 +4093,7 @@ def serve() -> None:
         apply_stack()
     threading.Thread(target=check_update, daemon=True).start()
     BackupScheduler()
+    threading.Thread(target=cleanup_watch, daemon=True).start()
     migrate_control()
     if needs_setup(cfg):
         log(f"Einrichtung offen. Einrichtungscode: {setup_token()}")

@@ -291,7 +291,9 @@
         <div id="upd-info" class="small" style="margin-top:8px">…</div>
         <pre id="upd-log" class="hidden" style="margin-top:10px"></pre>
         <div id="c-imgs" style="margin-top:12px"></div>
-        <div class="flex" style="margin-top:10px"><button class="btn small" onclick="apply(true)" title="Neueste Images der aktiven Lösungen laden und neu starten">Images aktualisieren</button></div>
+        <div class="flex" style="margin-top:10px"><button class="btn small" onclick="apply(true)" title="Neueste Images der aktiven Lösungen laden und neu starten">Images aktualisieren</button>
+          <button class="btn small" onclick="cleanup()" title="Alte, nicht mehr genutzte Images von Formica und den Build-Cache löschen">Aufräumen</button></div>
+        <div id="c-clean" class="small muted" style="margin-top:8px"></div>
       </div>
       <div class="card">
         <div class="flex" style="justify-content:space-between"><h2>Monitoring</h2><a class="small" href="#" onclick="switchTab('monitor');return false">Details →</a></div>
@@ -1385,11 +1387,33 @@ async function checkImages(force) {
   if (IMGUPD.running) setTimeout(() => checkImages(false), 4000);
 }
 
+// ---------- Aufräumen ----------
+async function loadCleanup() {
+  const c = await api("/api/cleanup"), d = c.disk || {};
+  let h = "";
+  if (d.low) h += `<div class="msg warn" style="margin:0 0 6px">Speicherplatz knapp: nur noch <b>${esc(d.free_h)}</b> frei (${d.free_pct} %).</div>`;
+  if (c.error) h += `<span style="color:var(--bad)">${esc(c.error)}</span><br>`;
+  else h += (c.images.length
+    ? `Aufräumen gibt bis zu <b>${esc(c.size)}</b> frei: ${c.images.length} alte${c.images.length > 1 ? "" : "s"} Image${c.images.length > 1 ? "s" : ""}`
+      + ` <span title="${esc(c.images.map(i => i.label + " (" + i.size + ")").join("\n"))}" style="cursor:help;text-decoration:underline dotted">anzeigen</span>`
+    : "Keine alten Images.") + (c.build_cache && !/^0B/.test(c.build_cache) ? ` · Build-Cache: ${esc(c.build_cache)}` : "") + ` · frei: ${esc(d.free_h || "?")}<br>`;
+  h += `<label><input type="checkbox" ${c.auto ? "checked" : ""} ${ME && ME.role === "viewer" ? "disabled" : ""} onchange="cleanupAuto(this.checked)"> automatisch aufräumen (nach Updates und wenn der Speicher knapp wird)</label>`;
+  $("c-clean").innerHTML = h;
+}
+async function cleanupAuto(on) { const r = await api("/api/cleanup", { auto: on }); if (!r.ok) alert(r.error); }
+async function cleanup() {
+  const r = await api("/api/cleanup", {});
+  if (!r.ok) return alert(r.error);
+  pollJob();
+  setTimeout(loadCleanup, 8000);
+}
+
 // ---------- Formica-Updates ----------
 function gotoUpdate() { switchTab("overview"); $("upd-card").scrollIntoView({ behavior: "smooth", block: "center" }); }
 async function checkUpdate(force) {
   if (force) $("upd-info").textContent = "Prüfe …";
   checkImages(force);
+  loadCleanup();
   const u = await api("/api/update-check" + (force ? "?force=1" : ""));
   const b = $("ver-badge");
   b.textContent = u.available ? `Update ${u.latest}` : `v${u.current}`;

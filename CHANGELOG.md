@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.9.1
+- **Aufräumen**: Unter Übersicht → Updates zeigt Formica, wie viel Platz alte Images belegen, und löscht sie auf Knopfdruck, dazu den Build-Cache. Entfernt werden nur Images aus Formicas eigenen Quellen (alte Versionen von Open WebUI, Formica selbst usw.) und namenlose Altstände, nie ein Image, das ein Container noch nutzt, und nie Images anderer Software.
+- **Automatisch aufräumen** (Standard an): nach „Images aktualisieren“, einmal nach jedem Formica-Update und wenn der Speicher knapp wird (unter 10 % oder 5 GB frei). Formica prüft den Speicherplatz alle 10 Minuten und meldet Engpässe als Ereignis und auf der Übersicht.
+
 ## 0.9.0
 - **Open WebUI 0.13.5** (vorher 0.12.4). Das Update baut die Datenbank um (Chats werden je Nachricht gespeichert); Formica sichert vor dem Update, wenn „Sicherung vor jedem Update“ an ist. Bewusst nicht 0.14.0: frisch erschienen, mit weiterem Datenbankumbau und dem neuen Rückkanal `owui` aus dem Arbeitsrechner nach Open WebUI.
 - **Open Terminal als Lösung**: ein Arbeitsrechner für das Modell im Chat (Dateien, Python, Shell, Ergebnisse im Reiter „Dateien“ neben dem Chat). Ein gemeinsamer Container im Mehrbenutzer-Modus, je Benutzer ein eigenes Linux-Konto; keine Sicherheitsgrenze zwischen den Benutzern, deshalb nur für gewählte Gruppen (leer = nur Admins). Internet wählbar: nur Paketquellen (Standard, sperrt auch das interne Netz), gesperrt oder frei. Grenzen für Arbeitsspeicher und CPU, Browser für das Modell abschaltbar (Standard aus), Desktop und Coding-Agenten aus. Die Arbeitsordner werden mitgesichert.
