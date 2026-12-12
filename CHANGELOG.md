@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.9.0
+- **Open WebUI 0.13.5** (vorher 0.12.4). Das Update baut die Datenbank um (Chats werden je Nachricht gespeichert); Formica sichert vor dem Update, wenn „Sicherung vor jedem Update“ an ist. Bewusst nicht 0.14.0: frisch erschienen, mit weiterem Datenbankumbau und dem neuen Rückkanal `owui` aus dem Arbeitsrechner nach Open WebUI.
+- **Open Terminal als Lösung**: ein Arbeitsrechner für das Modell im Chat (Dateien, Python, Shell, Ergebnisse im Reiter „Dateien“ neben dem Chat). Ein gemeinsamer Container im Mehrbenutzer-Modus, je Benutzer ein eigenes Linux-Konto; keine Sicherheitsgrenze zwischen den Benutzern, deshalb nur für gewählte Gruppen (leer = nur Admins). Internet wählbar: nur Paketquellen (Standard, sperrt auch das interne Netz), gesperrt oder frei. Grenzen für Arbeitsspeicher und CPU, Browser für das Modell abschaltbar (Standard aus), Desktop und Coding-Agenten aus. Die Arbeitsordner werden mitgesichert.
+- Gruppen für n8n-Werkzeuge und Open Terminal werden gemeinsam aufgelöst.
+
 ## 0.8.2
 - n8n: Anleitung „Werkzeug einrichten“ in drei Schritten auf der n8n-Karte, aufklappbar und nur für Admins sichtbar (nicht für Konten „Nur lesen“).
 

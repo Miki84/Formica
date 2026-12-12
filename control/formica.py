@@ -106,7 +106,7 @@ def read_events(limit: int = 200, q: str = "", level: str = "") -> list[dict]:
 IMAGES = {
     "caddy": "caddy:2",
     "caddy-dns": "formica-caddy-dns:local",  # built from app/services/caddy-dns (Hetzner DNS for Let's Encrypt)
-    "open-webui": "ghcr.io/open-webui/open-webui:v0.12.4",
+    "open-webui": "ghcr.io/open-webui/open-webui:v0.13.5",
     "postgres": "postgres:17",
     "qdrant": "qdrant/qdrant:latest",
     "docling": "ghcr.io/docling-project/docling-serve-cpu:latest",
@@ -122,6 +122,7 @@ IMAGES = {
     "docpreview": "gotenberg/gotenberg:8",
     "m365": "formica-m365:local",
     "docuware": "python:3.12-slim",  # runs app/services/docuware/server.py (standard library only)  # built from services/m365 (npm release, pinned)
+    "terminal": "ghcr.io/open-webui/open-terminal:0.19.1",  # full image: the only one with multi-user mode
     "hindsight": "images.hindsight.ai/hindsight:latest",
     "hindsight-db": "pgvector/pgvector:pg17",
 }
@@ -147,6 +148,7 @@ MODULES = [
     ("docuware", "DocuWare", "MCP-Server für das DocuWare-Archiv, je Benutzer mit dessen DocuWare-Rechten", True),
     ("m365", "Microsoft 365", "MCP-Server für Outlook, Kalender, OneDrive und SharePoint, je Benutzer mit dessen Rechten", True),
     ("docpreview", "Dokumentvorschau", "Gotenberg (LibreOffice): zeigt Word, Excel und PowerPoint von Hermes als PDF an", True),
+    ("terminal", "Open Terminal", "Arbeitsrechner für das Modell im Chat: Shell, Dateien, Python (je Benutzer ein eigenes Konto)", True),
     ("hindsight-db", "Hindsight-Datenbank", "PostgreSQL mit pgvector für das Langzeitgedächtnis", True),
     ("hindsight", "Hindsight", "Langzeitgedächtnis für Hermes (Fakten, Personen, Zusammenhänge), mit Oberfläche", True),
 ]
@@ -177,6 +179,9 @@ CATALOG = [
     {"id": "m365", "label": "Microsoft 365", "icon": "mail",
      "desc": "Outlook, Kalender, OneDrive und SharePoint im Chat, nur lesend, jeder Benutzer mit seinen eigenen Rechten",
      "services": ["m365"]},
+    {"id": "terminal", "label": "Open Terminal", "icon": "terminal",
+     "desc": "Arbeitsrechner für das Modell im Chat: Dateien bearbeiten, Python und Shell ausführen, nur für gewählte Gruppen",
+     "services": ["terminal"]},
     {"id": "genui", "label": "Interaktive Antworten (OpenUI)", "icon": "spark",
      "desc": "Generative UI: Diagramme, Tabellen, Formulare und Karten direkt im Chat (Werkzeug für Open WebUI)",
      "services": []},
@@ -348,7 +353,7 @@ def load_config() -> dict:
         changed = False
         for k in ("pg_password", "qdrant_key", "webui_secret", "searxng_secret", "files_key",
                   "hermes_key", "hermes_bridge_key", "hermes_jwt", "hindsight_db", "hindsight_key",
-                  "hindsight_ui", "docuware_key"):
+                  "hindsight_ui", "docuware_key", "terminal_key"):
             if not sec.get(k):
                 sec[k] = secrets.token_hex(24)  # hex: safe inside URLs
                 changed = True
@@ -459,6 +464,9 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 "genui": {"source": "local", "default_on": True},
                 # workflows with an MCP Server Trigger, offered as tools in the chat: name, url, key, groups
                 "n8n": {"tools": []},
+                # one shared container, a Linux account per user (no security boundary between them);
+                # groups: Open WebUI group names, empty = admins only; internet: all / packages / none
+                "terminal": {"groups": "", "internet": "packages", "browser": False, "memory": 4, "cpus": 2},
                 # trusted application user of DocuWare (on-premises 7.10+); users matched by e-mail or account name
                 "docuware": {"url": "", "organization": "", "user": "", "password": "", "match": "email",
                              "ca_pem": "", "insecure": False},
@@ -868,7 +876,7 @@ def m365_redirect(cfg: dict) -> str:
     return webui_url(cfg) + f"/oauth/clients/mcp:{M365_ID}/callback"
 
 
-OWUI_GROUPS = HOME / "owui-groups.json"  # Open WebUI group name -> id, read by n8n_tools_sync
+OWUI_GROUPS = HOME / "owui-groups.json"  # Open WebUI group name -> id, read by groups_sync
 
 
 def owui_groups() -> dict:
@@ -894,6 +902,26 @@ def n8n_tools(cfg: dict) -> list[dict]:
         out.append({"id": f"n8n-{i + 1}", "name": t["name"].strip(), "url": url, "key": t.get("key") or "",
                     "desc": (t.get("desc") or "").strip(), "groups": groups})
     return out
+
+
+def split_groups(text: str) -> list[str]:
+    return [g.strip() for g in (text or "").split(",") if g.strip()]
+
+
+# Open Terminal: package sources it may reach with internet "packages" (everything else, the LAN included, is blocked)
+TERMINAL_PACKAGE_DOMAINS = ("pypi.org,files.pythonhosted.org,registry.npmjs.org,deb.debian.org,"
+                            "security.debian.org,github.com,codeload.github.com,objects.githubusercontent.com")
+
+
+def terminal_groups(cfg: dict) -> list[str]:
+    t = solution_conf(cfg, "terminal")
+    return split_groups(t["settings"].get("groups")) if t["enabled"] else []
+
+
+def group_grants(groups: list[str]) -> list[dict]:
+    """Read access for these Open WebUI groups; unknown groups give nobody access (only admins)."""
+    ids = owui_groups()
+    return [{"principal_type": "group", "principal_id": ids[g], "permission": "read"} for g in groups if g in ids]
 
 
 def n8n_grants(groups: list[str]) -> list[dict]:
@@ -1278,6 +1306,12 @@ def render_compose(cfg: dict) -> dict:
                           "FORWARD_USER_INFO_HEADER_JWT_SECRET": s["hermes_jwt"]})
     if tool_servers:
         webui_env["TOOL_SERVER_CONNECTIONS"] = json.dumps(tool_servers)
+    if "terminal" in active:
+        # a machine for the chat; no grants (no groups set, or not yet known) = admins only
+        webui_env["MACHINE_CONNECTIONS"] = json.dumps([{
+            "id": "formica-terminal", "name": "Arbeitsrechner", "enabled": True,
+            "url": "http://terminal:8000", "path": "/openapi.json", "key": s["terminal_key"], "auth_type": "bearer",
+            "config": {"access_grants": group_grants(terminal_groups(cfg))}}])
     im = solution_conf(cfg, "images")
     if im["enabled"]:
         ims = im["settings"]
@@ -1431,6 +1465,20 @@ def render_compose(cfg: dict) -> dict:
             "image": IMAGES["n8n"], "restart": "unless-stopped", "environment": n8n_env,
             "volumes": ["n8n_data:/home/node/.n8n"], "networks": ["formica"],
         }
+    if "terminal" in active:
+        ts = solution_conf(cfg, "terminal")["settings"]
+        t_env = {"OPEN_TERMINAL_API_KEY": s["terminal_key"], "OPEN_TERMINAL_MULTI_USER": "true",
+                 "OPEN_TERMINAL_ENABLE_DESKTOP": "false", "OPEN_TERMINAL_ENABLE_AGENTS": "false",
+                 "OPEN_TERMINAL_ENABLE_BROWSER": "true" if ts.get("browser") else "false"}
+        net = ts.get("internet") or "packages"
+        if net != "all":  # egress firewall in the container: DNS allowlist + iptables, then NET_ADMIN is dropped
+            t_env["OPEN_TERMINAL_ALLOWED_DOMAINS"] = TERMINAL_PACKAGE_DOMAINS if net == "packages" else ""
+        services["terminal"] = {
+            "image": IMAGES["terminal"], "restart": "unless-stopped", "networks": ["formica"],
+            "environment": t_env, "volumes": ["terminal_home:/home"],
+            **({"cap_add": ["NET_ADMIN"]} if net != "all" else {}),
+            "deploy": {"resources": {"limits": {"memory": f"{int(ts.get('memory') or 4)}g",
+                                                "cpus": str(ts.get("cpus") or 2), "pids": 4096}}}}
     if "files" in active:
         services["files"] = {
             "build": {"context": str(HOME / "app" / "services" / "files")},
@@ -1530,7 +1578,7 @@ def render_compose(cfg: dict) -> dict:
         "name": PROJECT,
         "services": services,
         "volumes": {v: {} for v in ("caddy_data", "caddy_config", "openwebui_data", "postgres_data",
-                                    "qdrant_data", "embeddings_models", "whisper_models", "n8n_data",
+                                    "qdrant_data", "embeddings_models", "whisper_models", "n8n_data", "terminal_home",
                                     "files_data", "images_models", "hermes_data", "hindsight_db",
                                     "hindsight_cache",
                                     *custom_vols)},
@@ -1733,8 +1781,8 @@ def apply_stack(pull: bool = False) -> bool:
         steps.append(skills_sync)
     if solution_conf(cfg, "m365")["enabled"]:
         steps.append(m365_sync)
-    if solution_conf(cfg, "n8n")["enabled"] and n8n_tools(cfg):
-        steps.append(n8n_tools_sync)
+    if wanted_groups(cfg):
+        steps.append(groups_sync)
     if pull:  # freshly pulled: compare again
         steps.append(lambda log: (check_images(force=True), True)[1])
     def done():
@@ -1942,14 +1990,21 @@ def openui_sync(log) -> bool:
 # Microsoft 365: register Open WebUI as OAuth client of the M365 server
 # --------------------------------------------------------------------------
 
-def n8n_tools_sync(log) -> bool:
-    """Read the ids of the Open WebUI groups the n8n tools are limited to; restart Open WebUI if they changed."""
+def wanted_groups(cfg: dict) -> list[str]:
+    """Open WebUI groups that n8n tools or Open Terminal are limited to."""
+    n8n = [g for t in n8n_tools(cfg) for g in t["groups"]] if solution_conf(cfg, "n8n")["enabled"] else []
+    return sorted(set(n8n) | set(terminal_groups(cfg)))
+
+
+def groups_sync(log) -> bool:
+    """Read the ids of the Open WebUI groups that n8n tools and Open Terminal are limited to;
+    restart Open WebUI if they changed."""
     cfg = load_config()
-    wanted = sorted({g for t in n8n_tools(cfg) for g in t["groups"]})
+    wanted = wanted_groups(cfg)
     if not wanted:
         return True
     try:
-        token = owui_admin_token(cfg, log, "n8n-Werkzeuge")
+        token = owui_admin_token(cfg, log, "Gruppen")
         if not token:
             return True
         code, body = owui_call(token, "GET", "/api/v1/groups/")
@@ -1958,8 +2013,8 @@ def n8n_tools_sync(log) -> bool:
         ids = {g.get("name"): g.get("id") for g in json.loads(body or "[]") if g.get("name") and g.get("id")}
         missing = [g for g in wanted if g not in ids]
         if missing:
-            log("n8n-Werkzeuge: diese Gruppen gibt es in Open WebUI (noch) nicht: " + ", ".join(missing)
-                + " – bis dahin sehen nur Admins diese Werkzeuge.")
+            log("Gruppen: diese gibt es in Open WebUI (noch) nicht: " + ", ".join(missing)
+                + " – bis dahin sehen nur Admins die Werkzeuge bzw. das Open Terminal dafür.")
         new = {g: ids[g] for g in wanted if g in ids}
         if new != {g: v for g, v in owui_groups().items() if g in wanted}:
             OWUI_GROUPS.write_text(json.dumps({**owui_groups(), **new}, indent=1))
@@ -1967,10 +2022,10 @@ def n8n_tools_sync(log) -> bool:
             code, out = run(compose_cmd("up", "-d", "open-webui"), timeout=300)
             if code != 0:
                 raise RuntimeError("Open WebUI neu starten: " + out.strip()[-300:])
-            log("n8n-Werkzeuge: Gruppen zugeordnet, Open WebUI neu gestartet")
-    except Exception as e:  # noqa: BLE001 - the tools then stay admin-only
-        log(f"n8n-Werkzeuge: {e}")
-        event(f"n8n-Werkzeuge: {e}", "warn")
+            log("Gruppen zugeordnet, Open WebUI neu gestartet")
+    except Exception as e:  # noqa: BLE001 - the tools and the terminal then stay admin-only
+        log(f"Gruppen: {e}")
+        event(f"Gruppen für Werkzeuge/Open Terminal: {e}", "warn")
     return True
 
 
@@ -2250,6 +2305,7 @@ RCLONE = "rclone/rclone:latest"
 VOLUME_LABEL = {"postgres_data": "Open WebUI (Benutzer, Chats)", "openwebui_data": "Open WebUI (Dateien, Uploads)",
                 "qdrant_data": "Wissensdatenbanken (Vektoren)", "hermes_data": "Hermes (Profile, Gedächtnis, Skills)",
                 "hindsight_db": "Hindsight (Langzeitgedächtnis)", "n8n_data": "n8n (Workflows)",
+                "terminal_home": "Open Terminal (Arbeitsordner der Benutzer)",
                 "files_data": "Erzeugte Dateien", "caddy_data": "Zertifikate (Caddy)"}
 
 
@@ -3722,6 +3778,20 @@ class Handler(BaseHTTPRequestHandler):
                             tools.append({k: str(t.get(k) or "").strip() for k in ("name", "url", "groups", "desc")}
                                          | {"key": key.strip()})
                         st["tools"] = tools
+                    if sid == "terminal":
+                        if "groups" in ds:
+                            st["groups"] = ", ".join(split_groups(str(ds["groups"])))
+                        if ds.get("internet") in ("all", "packages", "none"):
+                            st["internet"] = ds["internet"]
+                        if "browser" in ds:
+                            st["browser"] = bool(ds["browser"])
+                        try:
+                            if "memory" in ds:
+                                st["memory"] = max(1, min(256, int(ds["memory"])))
+                            if "cpus" in ds:
+                                st["cpus"] = max(0.5, min(64.0, float(ds["cpus"])))
+                        except (TypeError, ValueError):
+                            return self._json(400, {"error": "Arbeitsspeicher (GB) und CPU-Kerne als Zahl angeben"})
                     if sid == "docuware":
                         for k in ("url", "organization", "user", "ca_pem"):
                             if k in ds:

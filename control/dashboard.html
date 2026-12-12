@@ -986,6 +986,7 @@ const ICONS = {
   archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
   spark: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15v-3M11 15V9M15 15v-5M3 8h18"/>',
+  terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
   agent: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M8 4h8M9 14h.01M15 14h.01M9 17h6"/>' };
 const ico = (k) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[k] || ICONS.box}</svg>`;
 const STATE_SOL = { running: "Läuft", partial: "Teilweise", stopped: "Gestoppt", available: "Verfügbar" };
@@ -1126,6 +1127,17 @@ async function loadSolutions() {
       <p class="hint" style="margin-top:6px">Die Benutzer finden DocuWare im Chat über das Werkzeug-Symbol: Archive durchsuchen (Volltext und Indexfelder), Indexwerte und erkannten Text (OCR) eines Dokuments lesen, Link zum Öffnen in DocuWare. Nur lesen.<br>
       Jede Anfrage läuft als der Benutzer, der fragt: Formica meldet sich mit dem vertrauenswürdigen Anwendungsbenutzer im Namen dieses Benutzers an (DocuWare im eigenen Haus ab 7.10), DocuWares Rechte gelten unverändert. Zuordnung über die E-Mail-Adresse aus Open WebUI (bei Entra-Anmeldung dieselbe wie in DocuWare); wer in DocuWare fehlt, bekommt einen Hinweis statt Daten.<br>
       <b>In DocuWare</b>: einen Benutzer für Formica anlegen und ihn als vertrauenswürdigen Benutzer („Trusted User“) einrichten; für die Zuordnung per E-Mail muss er die Benutzerliste der Organisation lesen dürfen. Die Adresse darf auch die WebClient-Adresse sein. Anmeldungen im Namen der Benutzer können DocuWare-Lizenzen belegen.</p>` : "";
+    const terminal = x.id === "terminal" ? `<div class="opts"><span class="small muted">Freigabe</span>
+        <input type="text" data-tm="groups" style="min-width:300px" placeholder="Gruppen (leer = nur Admins)" value="${esc(st.groups || "")}">
+        <select data-tm="internet"><option value="packages"${(st.internet || "packages") === "packages" ? " selected" : ""}>Internet: nur Paketquellen</option><option value="none"${st.internet === "none" ? " selected" : ""}>Internet: gesperrt</option><option value="all"${st.internet === "all" ? " selected" : ""}>Internet: frei (auch das interne Netz)</option></select></div>
+      <div class="opts"><span class="small muted">Grenzen</span>
+        <input type="number" data-tm="memory" min="1" max="256" style="max-width:90px" value="${esc(String(st.memory ?? 4))}"><span class="small muted">GB RAM</span>
+        <input type="number" data-tm="cpus" min="0.5" max="64" step="0.5" style="max-width:90px" value="${esc(String(st.cpus ?? 2))}"><span class="small muted">CPU-Kerne</span>
+        <label class="small"><input type="checkbox" data-tm="browser"${st.browser ? " checked" : ""}> Browser für das Modell</label>
+        <button class="btn small" onclick="solTerminal()">Speichern</button></div>
+      <p class="hint" style="margin-top:6px">Gibt dem Modell im Chat einen Arbeitsrechner: Dateien anlegen und bearbeiten, Python und Shell ausführen, Ergebnisse direkt im Chat ansehen (Reiter „Dateien“ neben dem Chat). Die Benutzer wählen im Chat unten den Arbeitsrechner aus; das Modell muss Werkzeugaufrufe gut beherrschen. Code Interpreter und Arbeitsrechner lassen sich nicht im selben Chat zugleich nutzen.<br>
+      <b>Trennung</b>: ein gemeinsamer Container, jeder Benutzer bekommt darin ein eigenes Linux-Konto mit eigenem Ordner. Das trennt die Arbeit, ist aber <b>keine Sicherheitsgrenze</b> zwischen den Benutzern: Prozesse, Netz und Speicher sind gemeinsam. Deshalb nur für Gruppen freigeben, denen Sie gleichermaßen vertrauen (z. B. IT). Echte Trennung mit einem Container je Benutzer gibt es nur mit „Terminals“ und einer Enterprise-Lizenz von Open WebUI.<br>
+      <b>Internet</b>: „nur Paketquellen“ erlaubt pip, npm und GitHub, alles andere ist gesperrt, auch das interne Netz. „Frei“ lässt den Arbeitsrechner auch Server im Firmennetz erreichen. Die Arbeitsordner werden mitgesichert.</p>` : "";
     const ms = x.m365 || {};
     const m365 = x.id === "m365" ? `<div class="opts"><span class="small muted">Entra-App</span>
         <input type="text" data-ms="tenant" placeholder="Tenant-ID (leer = App der Benutzeranmeldung)" value="${esc(st.tenant || "")}">
@@ -1159,7 +1171,7 @@ async function loadSolutions() {
         ${custom}
         <label class="toggle" title="${x.core ? "Kern von Formica, immer aktiv" : x.enabled ? "Deaktivieren" : "Aktivieren"}"><input type="checkbox" ${x.enabled ? "checked" : ""} ${x.core ? "disabled" : ""} onchange="solToggle('${x.id}', this.checked)"><i></i></label></div>
       ${x.enabled ? `<div class="members">${x.members.map((m) => `<span title="${esc(m.image)}"><span class="dot ${m.state === "running" || (m.state === "exited" && /-(init|model)$/.test(m.name)) ? "ok" : m.state === "aus" ? "" : "bad"}"></span>${esc(m.label)}</span>`).join("")}</div>` : ""}
-      ${routing}${whisper}${files}${images}${hermes}${hindsight}${genui}${m365}${docuware}${n8nTools}</div>`;
+      ${routing}${whisper}${files}${images}${hermes}${hindsight}${genui}${m365}${docuware}${terminal}${n8nTools}</div>`;
   }).join("");
   imVis(); hmVis(); hsVis();
 }
@@ -1234,6 +1246,13 @@ async function solDocuware() {
     else if (k !== "password" || e.value) settings[k] = e.value;
   });
   const r = await api("/api/solution/docuware", { settings });
+  if (!r.ok) return alert(r.error);
+  await apply(false);
+}
+async function solTerminal() {
+  const settings = {};
+  document.querySelectorAll("[data-tm]").forEach(e => { settings[e.dataset.tm] = e.type === "checkbox" ? e.checked : e.value; });
+  const r = await api("/api/solution/terminal", { settings });
   if (!r.ok) return alert(r.error);
   await apply(false);
 }
