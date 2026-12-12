@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.9.2
+- Aufräumen entfernt jetzt auch die Images abgeschalteter Lösungen (z. B. Open Terminal, Docling). Schaltet man eine Lösung wieder ein, lädt Formica ihr Image beim „Übernehmen“ neu. Solange der Container einer abgeschalteten Lösung noch existiert (vor dem „Übernehmen“), bleibt das Image.
+
 ## 0.9.1
 - **Aufräumen**: Unter Übersicht → Updates zeigt Formica, wie viel Platz alte Images belegen, und löscht sie auf Knopfdruck, dazu den Build-Cache. Entfernt werden nur Images aus Formicas eigenen Quellen (alte Versionen von Open WebUI, Formica selbst usw.) und namenlose Altstände, nie ein Image, das ein Container noch nutzt, und nie Images anderer Software.
 - **Automatisch aufräumen** (Standard an): nach „Images aktualisieren“, einmal nach jedem Formica-Update und wenn der Speicher knapp wird (unter 10 % oder 5 GB frei). Formica prüft den Speicherplatz alle 10 Minuten und meldet Engpässe als Ereignis und auf der Übersicht.

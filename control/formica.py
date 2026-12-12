@@ -3079,13 +3079,16 @@ def _human(n: float) -> str:
 def cleanup_plan(cfg: dict | None = None) -> dict:
     """What a cleanup would remove: old images of Formica's repositories and untagged images."""
     cfg = cfg or load_config()
-    keep = {_norm_ref(r) for r in IMAGES.values()} | {_norm_ref(RCLONE)}
+    # kept: the images of the active solutions (switched-off ones are pulled again when switched on),
+    # Formica itself and its helpers. All of Formica's repositories count as its own.
+    pinned = {_norm_ref(r) for r in IMAGES.values()}
     try:
-        keep |= {_norm_ref(sv["image"]) for sv in render_compose(cfg)["services"].values() if sv.get("image")}
-    except Exception:  # noqa: BLE001 - an incomplete configuration: the pinned images are kept anyway
-        pass
-    keep |= {"formica-control:local", "formica-control:previous", f"formica-control:{version()}"}
-    repos = {r.rsplit(":", 1)[0] for r in keep}
+        keep = {_norm_ref(sv["image"]) for sv in render_compose(cfg)["services"].values() if sv.get("image")}
+    except Exception:  # noqa: BLE001 - an incomplete configuration: keep every pinned image
+        keep = set(pinned)
+    keep |= {_norm_ref(RCLONE), _norm_ref(HELPER),
+             "formica-control:local", "formica-control:previous", f"formica-control:{version()}"}
+    repos = {r.rsplit(":", 1)[0] for r in keep | pinned}
     code, out = run(["docker", "ps", "-aq", "--no-trunc"], timeout=20)
     if code != 0:
         raise RuntimeError("Docker antwortet nicht: " + out.strip()[:200])
@@ -3115,7 +3118,7 @@ def cleanup_plan(cfg: dict | None = None) -> dict:
         if not named:  # untagged: an old build of a tag that has moved on
             remove.append({"ref": iid, "label": "ohne Namen (alter Stand)", "id": iid})
             continue
-        ours = [r for r in named if r.rsplit(":", 1)[0] in repos]
+        ours = [r for r in named if r.rsplit(":", 1)[0] in repos or r.startswith("formica-")]  # also local builds
         if not ours or any(r in keep for r in named) or len(ours) < len(named):
             continue  # someone else's, still pinned, or also tagged for other software
         for r in ours:
