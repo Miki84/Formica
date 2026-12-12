@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.8.2
+- n8n: Anleitung „Werkzeug einrichten“ in drei Schritten auf der n8n-Karte, aufklappbar und nur für Admins sichtbar (nicht für Konten „Nur lesen“).
+
 ## 0.8.1
 - **n8n-Workflows als Werkzeuge im Chat**: Bei der Lösung n8n lassen sich Workflows mit einem MCP Server Trigger eintragen (Name, Production URL, Bearer-Token, Gruppen, Beschreibung). Formica richtet sie in Open WebUI als Werkzeuge ein, für alle oder nur für bestimmte Gruppen (Namen werden in Open WebUI-Gruppen-IDs aufgelöst). Benutzer brauchen kein n8n-Konto und sehen nur das Werkzeug. Adressen des eigenen n8n leitet Formica intern weiter; Open WebUI schickt Name und E-Mail des Benutzers signiert mit.
 

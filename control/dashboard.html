@@ -121,6 +121,7 @@
   .mon-row { display: grid; grid-template-columns: 300px 1fr; gap: 14px; margin-top: 14px; }
   .gauge { display: grid; place-items: center; margin: 6px 0 12px; }
   .mon-bar { margin: 10px 0; font-size: 13px; }
+  body.readonly .admin-only { display: none !important; }
   body.readonly #b-apply, body.readonly .btn.primary, body.readonly .toggle, body.readonly .opts .btn { display: none !important; }
   table.req { width: 100%; border-collapse: collapse; font-size: 13px; }
   table.req th { text-align: left; font-weight: 500; color: var(--muted); font-size: 11.5px; text-transform: uppercase; letter-spacing: .03em; padding: 6px 8px; border-bottom: 1px solid var(--line); }
@@ -1104,7 +1105,13 @@ async function loadSolutions() {
       <div class="opts"><button class="btn small" onclick="n8nAdd()">Werkzeug hinzufügen</button><button class="btn small" onclick="solN8n()">Speichern</button></div>
       <p class="hint" style="margin-top:6px">Workflows mit einem „MCP Server Trigger“ erscheinen in Open WebUI als Werkzeug (Werkzeug-Symbol im Chat). Die Benutzer sehen nur das Werkzeug, nicht den Workflow, und brauchen kein n8n-Konto. In n8n beim Trigger „Bearer Auth“ wählen und dasselbe Token hier eintragen; die Production URL gilt erst, wenn der Workflow aktiv ist. Adressen dieses n8n leitet Formica intern weiter.<br>
       Gruppen: Namen der Gruppen in Open WebUI (bei Entra-Anmeldung die übernommenen Gruppen), durch Komma getrennt; leer heißt alle Benutzer. Gibt es eine Gruppe noch nicht, sehen das Werkzeug nur Admins.<br>
-      Der Workflow läuft mit den Zugangsdaten, die in n8n hinterlegt sind, nicht mit den Rechten des einzelnen Benutzers. Open WebUI schickt bei jedem Aufruf Name und E-Mail des Benutzers mit (signiert), falls der Workflow das braucht.</p></div>` : "";
+      Der Workflow läuft mit den Zugangsdaten, die in n8n hinterlegt sind, nicht mit den Rechten des einzelnen Benutzers. Open WebUI schickt bei jedem Aufruf Name und E-Mail des Benutzers mit (signiert), falls der Workflow das braucht.</p>
+      <details class="admin-only hint" style="margin-top:6px"><summary style="cursor:pointer">Anleitung: Werkzeug einrichten</summary>
+        <ol style="margin:6px 0 0 18px;padding:0">
+          <li>In n8n einen Workflow mit „MCP Server Trigger“ und einem Werkzeug anlegen, Bearer Auth setzen und den Workflow aktivieren. Die Production URL gilt erst nach dem Aktivieren.</li>
+          <li>In Formica das Werkzeug eintragen, auf „Speichern“ klicken und übernehmen.</li>
+          <li>In Open WebUI einen neuen Chat öffnen, das Werkzeug einschalten und es per Anfrage auslösen.</li>
+        </ol></details></div>` : "";
     const docuware = x.id === "docuware" ? `<div class="opts"><span class="small muted">DocuWare</span>
         <input type="text" data-dw="url" style="min-width:330px" placeholder="https://dms.domain.local/DocuWare/Platform" value="${esc(st.url || "")}">
         <input type="text" data-dw="organization" placeholder="Organisation (nur bei mehreren)" value="${esc(st.organization || "")}"></div>
