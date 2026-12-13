@@ -59,6 +59,13 @@ class Sheet(BaseModel):
     name: str = Field("Tabelle1", description="Name des Tabellenblatts (max. 31 Zeichen)")
     columns: list[str] = Field(..., description="Spaltenüberschriften")
     rows: list[list[Cell]] = Field(..., description="Zeilen; jede Zeile hat so viele Werte wie es Spalten gibt")
+    money_columns: list[str] = Field(default_factory=list, description=(
+        "Überschriften der Spalten mit Geldbeträgen: zwei Nachkommastellen und Währungsformat"))
+    currency: str = Field("EUR", description="Währung der Geldspalten (ISO-Code, z. B. EUR, CHF, USD)")
+    highlight: bool = Field(True, description=(
+        "Hinweiszellen einfärben: gelb bei fehlenden/unklaren Angaben (Nicht ausgewiesen, Nicht enthalten, "
+        "Unklar, Nicht vergleichbar, fehlt), rot bei Text, der mit KRITISCH beginnt oder Nicht angeboten lautet, "
+        "orange bei Abweichung oder Teilweise, grün bei Erfüllt"))
 
 
 class ExcelRequest(BaseModel):
@@ -156,6 +163,26 @@ def _start() -> None:
 # Tools
 # --------------------------------------------------------------------------
 
+def mark_color(v: Cell) -> Optional[str]:
+    """Fill colour for status and warning texts (soft tones, readable when printed)."""
+    if not isinstance(v, str):
+        return None
+    t = v.strip().lower()
+    if t.startswith("kritisch") or t.startswith("nicht angeboten"):
+        return "F8CBAD"  # red
+    if t.startswith(("nicht ausgewiesen", "netto nicht ausgewiesen", "nicht enthalten", "unklar",
+                     "nicht vergleichbar", "fehlt", "nicht lesbar")):
+        return "FFF2CC"  # yellow
+    if t.startswith(("abweichung", "teilweise")):
+        return "FCE4D6"  # orange
+    if t.startswith("erfüllt"):
+        return "E2EFDA"  # green
+    return None
+
+
+CURRENCY_FMT = {"EUR": '#,##0.00 "€"', "USD": '"$"#,##0.00', "GBP": '"£"#,##0.00', "CHF": '#,##0.00 "CHF"'}
+
+
 @app.post("/excel", operation_id="create_excel", response_model=FileResult, dependencies=[Depends(auth)],
           summary="Excel-Datei (.xlsx) erstellen",
           description="Erstellt eine Excel-Datei mit einem oder mehreren Tabellenblättern. Zahlen als Zahlen "
@@ -185,10 +212,19 @@ def create_excel(req: ExcelRequest) -> FileResult:
             vals = [col] + [r[i - 1] for r in sh.rows if len(r) >= i]
             width = min(60, max(8, max(len(str(v)) for v in vals if v is not None) + 2))
             ws.column_dimensions[get_column_letter(i)].width = width
+            money = col in sh.money_columns
+            cur = (sh.currency or "EUR").strip().upper()
             for cell in ws.iter_cols(min_col=i, max_col=i, min_row=2):
                 for c in cell:
-                    if isinstance(c.value, float):
+                    if money and isinstance(c.value, (int, float)) and not isinstance(c.value, bool):
+                        c.number_format = CURRENCY_FMT.get(cur, f'#,##0.00 "{cur}"')
+                    elif isinstance(c.value, float):
                         c.number_format = "#,##0.00##"
+                    color = mark_color(c.value) if sh.highlight else None
+                    if color:
+                        c.fill = PatternFill("solid", fgColor=color)
+                    if isinstance(c.value, str) and len(c.value) > 60:
+                        c.alignment = Alignment(wrap_text=True, vertical="top")
         ws.freeze_panes = "A2"
         if sh.rows:
             ws.auto_filter.ref = ws.dimensions

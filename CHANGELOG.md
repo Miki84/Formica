@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.9.4
+- **Start-Skill „Angebotsvergleich“**: vergleicht zwei oder mehr Lieferantenangebote (PDF, Word, Excel, Bild, Text), optional gegen eine Anfrage, und erstellt eine Excel-Datei mit den Blättern Übersicht, Positionsvergleich sowie Prüfung und Hinweise. Netto-Werte, keine erzwungenen Zuordnungen, keine Rangfolge ohne vergleichbaren Umfang. E-Mail-Entwürfe an Anforderer und Lieferanten gibt das Modell im Chat aus, solange es kein Werkzeug für Outlook-Entwürfe gibt. Wird beim nächsten „Übernehmen“ in Open WebUI angelegt.
+- **Dateien erzeugen, Excel**: Geldspalten mit zwei Nachkommastellen und Währungsformat (`money_columns`, `currency`), Status- und Hinweiszellen werden eingefärbt (gelb fehlend/unklar, orange Abweichung, rot kritisch/nicht angeboten, grün erfüllt), lange Texte umbrochen.
+
 ## 0.9.3
 - **Audit-Log** (Einstellungen → Sicherheit, Standard aus): Open WebUI protokolliert Anmeldungen, Änderungen und Uploads mit Benutzer, Zeit und IP; Stufe „Metadaten“ zusätzlich jede Modellnutzung (Modell, Tokens), ohne Chatinhalte. Ansehen unter Logs → „Audit-Log“. Alte Dateien löscht Formica nach der eingestellten Aufbewahrung (Standard 90 Tage). Hinweis auf Datenschutz und Betriebsrat in der Oberfläche.
 - **Internet für Hermes einschränkbar** (Standard jetzt „nur Paketquellen“): Hermes läuft in einem eigenen internen Netz ohne Weg nach außen. Modell-Backend, Bildquelle und Hindsight erreicht er über Caddy, die Websuche direkt; Shell, pip, npm und git nur über den neuen Proxy „hermes-egress“ mit Liste erlaubter Domains (Paketquellen plus eigene). Adressen im Firmennetz sind gesperrt, auch über erlaubte Namen. Der Proxy protokolliert jede erlaubte und abgewiesene Verbindung. „Frei“ stellt das bisherige Verhalten wieder her.
