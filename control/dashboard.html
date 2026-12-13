@@ -541,6 +541,17 @@
             <label class="switch"><input type="checkbox" id="chat.autocomplete"> Autovervollständigung beim Tippen</label></div></div>
       </div>
 
+      <div class="card"><h2>Sicherheit</h2>
+        <div class="row"><label class="lbl" for="security.audit">Audit-Log</label>
+          <div><select id="security.audit"><option value="off">aus</option><option value="metadata">Metadaten: wer hat wann was getan, welches Modell, ohne Inhalte</option><option value="request">mit Inhalten: Änderungen mit ihrem Inhalt (bis 2 KB, Geheimnisse geschwärzt), ohne Chats und Modellnutzung</option></select>
+            Aufbewahrung <input type="number" id="security.audit_days" min="7" max="3650" style="max-width:90px"> Tage
+            <div class="hint">Open WebUI protokolliert Anmeldungen, Änderungen an Einstellungen, Benutzern, Werkzeugen und Wissen und hochgeladene Dateien, jeweils mit Benutzer, Zeit und IP; bei „Metadaten“ zusätzlich jede Modellnutzung (Modell, Tokenzahl). Chatinhalte stehen in keiner Stufe darin. Ansehen unter Logs → „Audit-Log“; das Log liegt im Datenordner von Open WebUI und wird mitgesichert. <b>Hinweis:</b> Das sind personenbezogene Daten der Mitarbeiter und eine technische Einrichtung zur Leistungs- und Verhaltenskontrolle: vor dem Einschalten im Unternehmen Datenschutz und Betriebsrat einbeziehen.</div></div></div>
+        <div class="row"><label class="lbl" for="security.hermes_net">Internet für Hermes</label>
+          <div><select id="security.hermes_net"><option value="packages">nur Paketquellen (empfohlen)</option><option value="none">gesperrt</option><option value="all">frei (auch das interne Netz)</option></select>
+            <input type="text" id="security.hermes_domains" style="min-width:280px" placeholder="weitere Domains, z. B. git.domain.de">
+            <div class="hint">Hermes läuft dann in einem eigenen Netz ohne Weg nach außen. Erreichbar bleiben das Modell-Backend, die Bildquelle und das Gedächtnis (Hindsight), Formica leitet sie über Caddy weiter, sowie die Websuche. „Nur Paketquellen“ lässt Shell, pip, npm und git zusätzlich über einen Proxy zu pypi.org, npmjs, Debian und GitHub, dazu die Domains hier (mit Unterdomains). Alles andere ist gesperrt, auch Adressen im Firmennetz; Webseiten direkt abrufen kann Hermes dann nicht, nur über die Websuche. Was der Proxy erlaubt oder abweist, steht unter Logs → „hermes-egress“.</div></div></div>
+      </div>
+
       <div class="card"><h2>Benutzer</h2>
         <div class="row"><span class="lbl">Registrierung</span>
           <div><label class="switch"><input type="checkbox" id="users.signup"> Benutzer dürfen sich selbst registrieren</label>
@@ -843,7 +854,7 @@ function accessVisibility() {
   document.querySelectorAll(".acc-internal").forEach(e => e.classList.toggle("hidden", a !== "internal"));
 }
 function formData() {
-  const d = { general: {}, backend: {}, rag: {}, chat: {}, users: {}, sso: {}, backup: {} };
+  const d = { general: {}, backend: {}, rag: {}, chat: {}, users: {}, sso: {}, backup: {}, security: {} };
   for (const el of fields()) {
     const [sec, key] = el.id.split(".");
     d[sec][key] = el.type === "checkbox" ? el.checked : (el.type === "number" ? Number(el.value) : el.value);
@@ -1490,7 +1501,7 @@ async function loadServices() {
       ${s.state === "running" ? `<button class="btn small" onclick="svcAction('${s.name}','stop')">Stopp</button>` : `<button class="btn small" onclick="svcAction('${s.name}','start')">Start</button>`}
       <button class="btn small" onclick="showLogs('${s.name}')">Logs</button>` : ""}</td></tr>`).join("");
   const cur = $("log-svc").value;
-  $("log-svc").innerHTML = '<option value="__events">Ereignisse (Formica)</option>' + svc.map(s => `<option value="${s.name}">${esc(s.label)}</option>`).join("");
+  $("log-svc").innerHTML = '<option value="__events">Ereignisse (Formica)</option><option value="__audit">Audit-Log (Open WebUI)</option>' + svc.map(s => `<option value="${s.name}">${esc(s.label)}</option>`).join("");
   if (cur) $("log-svc").value = cur;
   const enabled = svc.filter(s => s.enabled);
   const up = enabled.filter(s => s.state === "running").length;

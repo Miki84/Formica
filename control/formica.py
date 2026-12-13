@@ -121,6 +121,7 @@ IMAGES = {
     "hermes-bridge-slim": "python:3.12-slim",  # bridge without a local Hermes (mode connect)
     "docpreview": "gotenberg/gotenberg:8",
     "m365": "formica-m365:local",
+    "hermes-egress": "python:3.12-slim",  # app/services/egress/proxy.py: Hermes' allow-list proxy
     "docuware": "python:3.12-slim",  # runs app/services/docuware/server.py (standard library only)  # built from services/m365 (npm release, pinned)
     "terminal": "ghcr.io/open-webui/open-terminal:0.19.1",  # full image: the only one with multi-user mode
     "hindsight": "images.hindsight.ai/hindsight:latest",
@@ -144,6 +145,7 @@ MODULES = [
     ("images-model", "Bildmodell laden", "Lädt das Bildmodell einmalig herunter", True),
     ("hermes-init", "Hermes einrichten", "Schreibt Modell und API-Server in die Hermes-Konfiguration", True),
     ("hermes", "Hermes Agent", "KI-Agent mit Werkzeugen, Gedächtnis und Skills (ein Profil je Benutzer)", True),
+    ("hermes-egress", "Hermes-Proxy", "Weg nach außen für Hermes: nur freigegebene Domains (Paketquellen)", True),
     ("hermes-bridge", "Hermes-Bridge", "Verbindet Open WebUI mit Hermes, ordnet jedem Benutzer sein Profil zu", True),
     ("docuware", "DocuWare", "MCP-Server für das DocuWare-Archiv, je Benutzer mit dessen DocuWare-Rechten", True),
     ("m365", "Microsoft 365", "MCP-Server für Outlook, Kalender, OneDrive und SharePoint, je Benutzer mit dessen Rechten", True),
@@ -168,7 +170,7 @@ CATALOG = [
      "desc": "Bilder aus Text (Stable Diffusion), im Chat über das Bild-Symbol", "services": ["images-model", "images"]},
     {"id": "hermes", "label": "Hermes Agent", "icon": "agent",
      "desc": "KI-Agent (Nous Research) im Chat als eigenes Modell, mit eigenem Gedächtnis und Skills je Benutzer",
-     "services": ["hermes-init", "hermes", "hermes-bridge", "docpreview"]},
+     "services": ["hermes-init", "hermes", "hermes-bridge", "hermes-egress", "docpreview"]},
     {"id": "hindsight", "label": "Hindsight (Gedächtnis)", "icon": "brain",
      "desc": "Langzeitgedächtnis für Hermes: merkt sich Fakten und Zusammenhänge, eine Bank je Benutzer",
      "services": ["hindsight-db", "hindsight"], "web": ("hindsight", 9999),
@@ -238,6 +240,17 @@ DEFAULTS = {
         "admin_route": "none",   # Formica's own interface through Caddy (HTTPS): none | port | subdomain
         "admin_port": 8443,
         "admin_sub": "formica",
+    },
+    "security": {
+        # Open WebUI's audit log: off | metadata (who did what when, which model, no contents) | request (with
+        # request bodies up to 2 KB, secrets masked; chats themselves stay out). Personal data of employees:
+        # off by default, the works council / data protection decide.
+        "audit": "off",
+        "audit_days": 90,        # rotated audit files older than this are deleted
+        # Hermes' way out: all (as before 0.9.3) | packages (model, images, memory + package sources through an
+        # allow-list proxy; the LAN and everything else blocked) | none (model, images, memory only)
+        "hermes_net": "packages",
+        "hermes_domains": "",    # more domains for "packages", comma separated
     },
     "cleanup": {
         "auto": True,            # after "Images aktualisieren", after a Formica update and when the disk runs full
@@ -499,6 +512,8 @@ def enabled_services(cfg: dict) -> list[str]:
                 continue
             if svc in ("hermes", "hermes-init") and solution_conf(cfg, "hermes")["settings"]["mode"] == "connect":
                 continue
+            if svc == "hermes-egress" and hermes_restricted(cfg) != "packages":
+                continue
             if svc == "docpreview" and (solution_conf(cfg, "hermes")["settings"]["mode"] == "connect"
                                         or not solution_conf(cfg, "hermes")["settings"].get("preview", True)):
                 continue
@@ -597,6 +612,16 @@ def test_embeddings(cfg: dict) -> dict:
 
 def validate(cfg: dict) -> list[str]:
     errs = []
+    sec = cfg["security"]
+    if sec.get("audit") not in ("off", "metadata", "request"):
+        errs.append("Sicherheit: Audit-Log off, metadata oder request")
+    if not 7 <= int(sec.get("audit_days") or 0) <= 3650:
+        errs.append("Sicherheit: Aufbewahrung des Audit-Logs zwischen 7 und 3650 Tagen")
+    if sec.get("hermes_net") not in ("all", "packages", "none"):
+        errs.append("Sicherheit: Internet für Hermes all, packages oder none")
+    for d in (sec.get("hermes_domains") or "").split(","):
+        if d.strip() and not re.fullmatch(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+", d.strip().lower()):
+            errs.append(f"Sicherheit: „{d.strip()}“ ist kein Domainname")
     g = cfg["general"]
     if g["access"] == "cert":
         ci = cert_info()
@@ -1021,6 +1046,10 @@ def render_caddyfile(cfg: dict) -> str:
         tls = "\ttls internal\n" if g["access"] == "internal" else \
             "\ttls /certs/cert.pem /certs/key.pem\n" if g["access"] == "cert" else tls_dns
         site += f"\n# {rt['label']}\n{addr} {{\n{tls}\t{up}\n}}\n"
+    for port, origin in hermes_relays(cfg)[1]:
+        # only Hermes' internal network reaches this port (not published on the host)
+        site += (f"\n# Hermes: Weg nach außen zu {origin}\nhttp://:{port} {{\n\treverse_proxy {origin} {{\n"
+                 "\t\theader_up Host {upstream_hostport}\n\t\tflush_interval -1\n\t}\n}\n")
     return "# Erzeugt von Formica. Änderungen bitte in der Formica-Oberfläche.\n" + head + site
 
 
@@ -1091,6 +1120,59 @@ def image_api(cfg: dict) -> tuple[str, str, str] | None:
     return "http://images:1234/v1", "none", ims.get("model") or "sd15"
 
 
+HERMES_NET = "hermes"  # internal network (no way out) of Hermes when its internet is restricted
+RELAY_PORT = 9101       # Caddy passes Hermes' upstreams outside Formica on from here on
+
+
+def hermes_restricted(cfg: dict) -> str:
+    """'' when Hermes may go anywhere, else 'packages' or 'none'."""
+    hm = solution_conf(cfg, "hermes")
+    if not hm["enabled"] or hm["settings"].get("mode", "deploy") != "deploy":
+        return ""
+    net = cfg["security"].get("hermes_net") or "packages"
+    return "" if net == "all" else net
+
+
+def hermes_upstreams(cfg: dict) -> dict:
+    """The addresses Hermes needs (model, images, memory), by bridge setting."""
+    hs = solution_conf(cfg, "hermes")["settings"]
+    out = {"HB_LLM_URL": cfg["backend"]["url"]}
+    img = image_api(cfg) if hs.get("images", "formica") == "formica" else None
+    if img:
+        out["HB_IMAGE_URL"] = img[0]
+    hs_url, _k = hindsight_endpoint(cfg)
+    if hs_url:
+        out["HB_HINDSIGHT_URL"] = hs_url
+    return out
+
+
+def hermes_relays(cfg: dict) -> tuple[dict, list, set]:
+    """With restricted internet: {setting: address through Caddy}, [(port, origin)], {internal services}.
+    Formica's own services (no dot in the name) Hermes reaches directly on its internal network."""
+    rewrite, relays, internal = {}, [], set()
+    if not hermes_restricted(cfg):
+        return rewrite, relays, internal
+    ports: dict[str, int] = {}
+    for key, url in hermes_upstreams(cfg).items():
+        u = urllib.parse.urlsplit(url)
+        if not u.hostname:
+            continue
+        if "." not in u.hostname and ":" not in u.hostname:
+            internal.add(u.hostname)
+            continue
+        origin = f"{u.scheme}://{u.netloc}"
+        if origin not in ports:
+            ports[origin] = RELAY_PORT + len(ports)
+            relays.append((ports[origin], origin))
+        rewrite[key] = urllib.parse.urlunsplit(("http", f"caddy:{ports[origin]}", u.path, u.query, ""))
+    return rewrite, relays, internal
+
+
+def egress_domains(cfg: dict) -> str:
+    extra = [d.strip().lower() for d in (cfg["security"].get("hermes_domains") or "").split(",") if d.strip()]
+    return ",".join([*TERMINAL_PACKAGE_DOMAINS.split(","), *extra])
+
+
 def hermes_services(cfg: dict, active: list) -> dict:
     """Hermes Agent (official image, one gateway for all profiles), its one-shot setup and
     the bridge from Open WebUI (one profile per user)."""
@@ -1113,6 +1195,9 @@ def hermes_services(cfg: dict, active: list) -> dict:
         env.update({"HB_IMAGE_URL": img[0], "HB_IMAGE_KEY": img[1], "HB_IMAGE_MODEL": img[2]})
     env["HB_IMAGES"] = hs.get("images", "formica")
     out = {}
+    restricted = hermes_restricted(cfg)
+    if deploy and restricted:
+        env.update(hermes_relays(cfg)[0])  # model, images and memory through Caddy
     if deploy:
         env.update({"HB_HERMES_URL": "http://hermes:8642", "HB_HERMES_KEY": s["hermes_key"]})
         py = ["/opt/hermes/.venv/bin/python", "-I", "/bridge/bridge.py"]
@@ -1131,7 +1216,19 @@ def hermes_services(cfg: dict, active: list) -> dict:
                             "FORMICA_INIT": hashlib.sha256(json.dumps(env, sort_keys=True).encode())
                             .hexdigest()[:16]},
             "depends_on": deps,
-            "volumes": ["hermes_data:/opt/data"], "networks": ["formica"]}
+            "volumes": ["hermes_data:/opt/data"], "networks": [HERMES_NET] if restricted else ["formica"]}
+        if restricted == "packages":
+            # shell, pip, npm, git of Hermes' tools: only through the allow-list proxy
+            px = "http://hermes-egress:3128"
+            no = "localhost,127.0.0.1,hermes,hermes-bridge,caddy,searxng,hindsight,images,docpreview"
+            out["hermes"]["environment"].update({k: px for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")})
+            out["hermes"]["environment"].update({"NO_PROXY": no, "no_proxy": no})
+            out["hermes-egress"] = {
+                "image": IMAGES["hermes-egress"], "restart": "unless-stopped", "networks": ["formica", HERMES_NET],
+                "command": ["python3", "-u", "/app/proxy.py"],
+                "volumes": [str(HOME / "app" / "services" / "egress") + ":/app:ro"],
+                "environment": {"EG_ALLOW": egress_domains(cfg)},
+                "deploy": {"resources": {"limits": {"memory": "256m"}}}}
         if "docpreview" in active:
             env["HB_PREVIEW_URL"] = "http://docpreview:3000"
             out["docpreview"] = {
@@ -1143,7 +1240,8 @@ def hermes_services(cfg: dict, active: list) -> dict:
         out["hermes-bridge"] = {
             "image": IMAGES["hermes"], "user": "10000:10000", "restart": "unless-stopped", "entrypoint": py,
             "command": [], "environment": env, "depends_on": ["hermes"],
-            "volumes": ["hermes_data:/opt/data", f"{bridge_dir}:/bridge:ro"], "networks": ["formica"]}
+            "volumes": ["hermes_data:/opt/data", f"{bridge_dir}:/bridge:ro"],
+            "networks": ["formica", HERMES_NET] if restricted else ["formica"]}
     else:
         mapping = {}
         for line in (hs.get("mapping") or "").splitlines():
@@ -1234,6 +1332,10 @@ def render_compose(cfg: dict) -> dict:
         "ENABLE_FOLLOW_UP_GENERATION": "true" if c["follow_ups"] else "false",
         "ENABLE_AUTOCOMPLETE_GENERATION": "true" if c["autocomplete"] else "false",
         "ENABLE_CODE_INTERPRETER": "true" if c.get("code_interpreter") else "false",
+        "AUDIT_LOG_LEVEL": {"metadata": "METADATA", "request": "REQUEST"}.get(cfg["security"].get("audit"), "NONE"),
+        # metadata: the chat requests too (who used which model, tokens; no bodies at this level). With
+        # bodies (request) they stay out, or the prompts would land in the log.
+        "AUDIT_EXCLUDED_PATHS": "/chats,/folders" if cfg["security"].get("audit") == "metadata" else "/chats,/chat,/folders",
         "ENABLE_MEMORIES": "true" if c.get("memories", True) else "false",
         "ENABLE_CODE_EXECUTION": "true" if c.get("code_interpreter") else "false",
         "ANONYMIZED_TELEMETRY": "false",
@@ -1554,6 +1656,16 @@ def render_compose(cfg: dict) -> dict:
         services.update(hermes_services(cfg, active))
     if "hindsight" in active:
         services.update(hindsight_services(cfg))
+    if "hermes" in services and hermes_restricted(cfg):
+        # what Hermes may still reach: Caddy (relays to the model etc.), search, memory, image service
+        _rw, _relays, internal = hermes_relays(cfg)
+        for name in {"caddy", "searxng"} | internal:
+            if name in services:
+                net = services[name].get("networks") or ["formica"]
+                if isinstance(net, dict):
+                    net[HERMES_NET] = {}
+                elif HERMES_NET not in net:
+                    services[name]["networks"] = [*net, HERMES_NET]
     custom_vols = []
     for cs in custom_solutions(cfg):
         if not cs.get("enabled", True):
@@ -1585,7 +1697,8 @@ def render_compose(cfg: dict) -> dict:
                                     "files_data", "images_models", "hermes_data", "hindsight_db",
                                     "hindsight_cache",
                                     *custom_vols)},
-        "networks": {"formica": {}},
+        "networks": {"formica": {}, **({HERMES_NET: {"internal": True}} if any(
+            HERMES_NET in (sv.get("networks") or []) for sv in services.values()) else {})},
     }
 
 
@@ -3178,12 +3291,27 @@ def cleanup_step(log) -> bool:
     return True
 
 
+AUDIT_FILE = "/app/backend/data/audit.log"  # inside the open-webui container (DATA_DIR)
+_audit_pruned = {"t": 0.0}
+
+
+def audit_prune(cfg: dict) -> None:
+    """Open WebUI rotates the audit log at 10 MB but never deletes old files: once a day, by age."""
+    if cfg["security"].get("audit", "off") == "off" or time.time() - _audit_pruned["t"] < 86400:
+        return
+    _audit_pruned["t"] = time.time()
+    days = int(cfg["security"].get("audit_days") or 90)
+    run(compose_cmd("exec", "-T", "open-webui", "find", "/app/backend/data", "-maxdepth", "1",
+                    "-name", "audit.*.log", "-mtime", f"+{days}", "-delete"), timeout=60)
+
+
 def cleanup_watch() -> None:
     """Automatic cleanup after a Formica update, and a check of the free disk space every 10 minutes."""
     time.sleep(90)  # let a starting stack settle (and a running update finish)
     while True:
         try:
             cfg = load_config()
+            audit_prune(cfg)
             auto = cfg["cleanup"].get("auto", True)
             new_version = (CLEANUP_MARK.read_text().strip() if CLEANUP_MARK.exists() else "") != version()
             d = disk_state()
@@ -3597,6 +3725,14 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/update-log":
             f = HOME / "update.log"
             return self._json(200, {"log": f.read_text()[-20000:] if f.exists() else ""})
+        if path == "/api/logs/__audit":
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            lines = max(10, min(int(q.get("lines", ["300"])[0]), 5000))
+            if load_config()["security"].get("audit", "off") == "off":
+                return self._json(200, {"ok": False, "log": "Das Audit-Log ist aus (Einstellungen → Sicherheit)."})
+            code, out = run(compose_cmd("exec", "-T", "open-webui", "tail", "-n", str(lines), AUDIT_FILE), timeout=20)
+            return self._json(200, {"ok": code == 0, "log": out if code == 0 else
+                                    "Noch kein Audit-Log vorhanden (entsteht mit der ersten protokollierten Aktion).\n" + out})
         if path.startswith("/api/logs/"):
             name = path.rsplit("/", 1)[-1]
             if name not in all_service_names(load_config()):

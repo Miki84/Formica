@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.9.3
+- **Audit-Log** (Einstellungen → Sicherheit, Standard aus): Open WebUI protokolliert Anmeldungen, Änderungen und Uploads mit Benutzer, Zeit und IP; Stufe „Metadaten“ zusätzlich jede Modellnutzung (Modell, Tokens), ohne Chatinhalte. Ansehen unter Logs → „Audit-Log“. Alte Dateien löscht Formica nach der eingestellten Aufbewahrung (Standard 90 Tage). Hinweis auf Datenschutz und Betriebsrat in der Oberfläche.
+- **Internet für Hermes einschränkbar** (Standard jetzt „nur Paketquellen“): Hermes läuft in einem eigenen internen Netz ohne Weg nach außen. Modell-Backend, Bildquelle und Hindsight erreicht er über Caddy, die Websuche direkt; Shell, pip, npm und git nur über den neuen Proxy „hermes-egress“ mit Liste erlaubter Domains (Paketquellen plus eigene). Adressen im Firmennetz sind gesperrt, auch über erlaubte Namen. Der Proxy protokolliert jede erlaubte und abgewiesene Verbindung. „Frei“ stellt das bisherige Verhalten wieder her.
+
 ## 0.9.2
 - Aufräumen entfernt jetzt auch die Images abgeschalteter Lösungen (z. B. Open Terminal, Docling). Schaltet man eine Lösung wieder ein, lädt Formica ihr Image beim „Übernehmen“ neu. Solange der Container einer abgeschalteten Lösung noch existiert (vor dem „Übernehmen“), bleibt das Image.
 
