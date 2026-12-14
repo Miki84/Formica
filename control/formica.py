@@ -121,6 +121,7 @@ IMAGES = {
     "hermes-bridge-slim": "python:3.12-slim",  # bridge without a local Hermes (mode connect)
     "docpreview": "gotenberg/gotenberg:8",
     "m365": "formica-m365:local",
+    "m365read": "python:3.12-slim",  # app/services/m365read/server.py: files and attachments as text
     "hermes-egress": "python:3.12-slim",  # app/services/egress/proxy.py: Hermes' allow-list proxy
     "docuware": "python:3.12-slim",  # runs app/services/docuware/server.py (standard library only)  # built from services/m365 (npm release, pinned)
     "terminal": "ghcr.io/open-webui/open-terminal:0.19.1",  # full image: the only one with multi-user mode
@@ -149,6 +150,7 @@ MODULES = [
     ("hermes-bridge", "Hermes-Bridge", "Verbindet Open WebUI mit Hermes, ordnet jedem Benutzer sein Profil zu", True),
     ("docuware", "DocuWare", "MCP-Server für das DocuWare-Archiv, je Benutzer mit dessen DocuWare-Rechten", True),
     ("m365", "Microsoft 365", "MCP-Server für Outlook, Kalender, OneDrive und SharePoint, je Benutzer mit dessen Rechten", True),
+    ("m365read", "Microsoft-365-Dokumente", "Liest Dateien aus OneDrive/SharePoint und Mail-Anhänge als Text (über Docling)", True),
     ("docpreview", "Dokumentvorschau", "Gotenberg (LibreOffice): zeigt Word, Excel und PowerPoint von Hermes als PDF an", True),
     ("terminal", "Open Terminal", "Arbeitsrechner für das Modell im Chat: Shell, Dateien, Python (je Benutzer ein eigenes Konto)", True),
     ("hindsight-db", "Hindsight-Datenbank", "PostgreSQL mit pgvector für das Langzeitgedächtnis", True),
@@ -180,7 +182,7 @@ CATALOG = [
      "services": ["docuware"]},
     {"id": "m365", "label": "Microsoft 365", "icon": "mail",
      "desc": "Outlook, Kalender, OneDrive und SharePoint im Chat, nur lesend, jeder Benutzer mit seinen eigenen Rechten",
-     "services": ["m365"]},
+     "services": ["m365", "m365read"]},
     {"id": "terminal", "label": "Open Terminal", "icon": "terminal",
      "desc": "Arbeitsrechner für das Modell im Chat: Dateien bearbeiten, Python und Shell ausführen, nur für gewählte Gruppen",
      "services": ["terminal"]},
@@ -390,7 +392,7 @@ def load_config() -> dict:
         changed = False
         for k in ("pg_password", "qdrant_key", "webui_secret", "searxng_secret", "files_key",
                   "hermes_key", "hermes_bridge_key", "hermes_jwt", "hindsight_db", "hindsight_key",
-                  "hindsight_ui", "docuware_key", "terminal_key"):
+                  "hindsight_ui", "docuware_key", "terminal_key", "m365read_key"):
             if not sec.get(k):
                 sec[k] = secrets.token_hex(24)  # hex: safe inside URLs
                 changed = True
@@ -1431,6 +1433,14 @@ def render_compose(cfg: dict) -> dict:
             "info": {"id": M365_ID, "name": "Microsoft 365",
                      "description": "Outlook-Mails, Kalender, OneDrive und SharePoint des angemeldeten Benutzers lesen",
                      "oauth_client_info": m365["client_info"]}})
+        tool_servers.append({
+            "type": "mcp", "url": "http://m365read:8000/mcp", "path": "", "auth_type": "bearer",
+            "key": s["m365read_key"],
+            "config": {"enable": True,
+                       "access_grants": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]},
+            "info": {"id": "m365read", "name": "Microsoft 365: Dokumente lesen",
+                     "description": "Inhalt von OneDrive-/SharePoint-Dateien und Mail-Anhängen als Text lesen "
+                                    "(Link aus get-download-url)"}})
     if "n8n" in active:
         for t in n8n_tools(cfg):
             tool_servers.append({
@@ -1689,10 +1699,22 @@ def render_compose(cfg: dict) -> dict:
             "build": {"context": str(HOME / "app" / "services" / "m365")},
             "command": ["--http", "3000", "--org-mode", "--read-only", "--enable-dynamic-registration",
                         "--public-url", webui_url(cfg) + M365_PATH,
-                        "--enabled-tools", "^(" + "|".join(M365_TOOLS[x] for x in m365_areas(cfg)) + ")"],
+                        # download links for files and mail attachments, served on their own port inside the
+                        # network only (not through Caddy); m365read turns them into text
+                        "--enable-attachment-urls", "--attachment-port", "3001",
+                        "--enabled-tools", "^(" + "|".join([M365_TOOLS[x] for x in m365_areas(cfg)]
+                                                           + ["get-download-url"]) + ")"],
             "environment": {"MS365_MCP_TENANT_ID": a["tenant"], "MS365_MCP_CLIENT_ID": a["client_id"],
                             "MS365_MCP_CLIENT_SECRET": a["client_secret"],
-                            "MS365_MCP_ALLOWED_REDIRECT_URIS": m365_redirect(cfg)}}
+                            "MS365_MCP_ALLOWED_REDIRECT_URIS": m365_redirect(cfg),
+                            "MS365_MCP_ATTACHMENT_URL_BASE": "http://m365:3001"}}
+        services["m365read"] = {
+            "image": IMAGES["m365read"], "restart": "unless-stopped", "networks": ["formica"],
+            "command": ["python3", "-u", "/app/server.py"],
+            "volumes": [str(HOME / "app" / "services" / "m365read") + ":/app:ro"],
+            "environment": {"MR_KEY": s["m365read_key"], "MR_INTERNAL": "m365",
+                            "MR_DOCLING": "http://docling:5001" if cfg["rag"]["docling"] else ""},
+            "deploy": {"resources": {"limits": {"memory": "512m"}}}}
         if g["access"] in ("acme", "cert"):
             # Open WebUI reaches the sign-in endpoints under the public name: inside the network that is Caddy
             services["caddy"]["networks"] = {"formica": {"aliases": [g["host"]]}}
