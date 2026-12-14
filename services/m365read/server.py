@@ -21,7 +21,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.1"
+VERSION = "1.2"
 KEY = os.environ.get("MR_KEY", "")
 DOCLING = os.environ.get("MR_DOCLING", "").rstrip("/")
 INTERNAL = os.environ.get("MR_INTERNAL", "m365").lower()
@@ -117,6 +117,7 @@ Mails suchen:
 - contains() auf Absender- oder Betreff-Felder und $count vermeiden (InefficientFilter).
 - Ist die Mail-Adresse unbekannt: erst mit $search "from:nachname" suchen, Adresse aus dem Treffer nehmen, dann bei Bedarf mit $filter weiter.
 - Umlaute: bei Namen mit ß oder Umlaut auch die Schreibweise mit ss/ae/oe/ue versuchen.
+Mails schreiben (falls freigegeben): Antworten und Mails an andere nur als Entwurf in den Entwürfen des Benutzers: create-reply-draft bzw. create-reply-all-draft oder create-draft-email, den Text danach mit update-mail-message (body) setzen; der Benutzer prüft und sendet selbst in Outlook. send-mail und send-draft-message nur an die eigene Adresse des Benutzers, alles andere lehnt Formica ab. Nach dem Anlegen Betreff und Empfänger nennen und sagen, dass der Entwurf in Outlook unter Entwürfe liegt.
 Dateien: Inhalt nur über get-download-url und dann m365_dokument_lesen. SharePoint: search-sharepoint-sites → Site-ID (host,guid,guid) → list-sharepoint-site-drives → list-folder-files mit item-id root; IDs nie selbst zusammensetzen.
 Bei einem Fehler die Meldung lesen und die Abfrage danach anpassen, nicht dieselbe Abfrage wiederholen."""
 

@@ -1162,6 +1162,7 @@ async function loadSolutions() {
         <label class="small"><input type="checkbox" data-ms="mail"${st.mail !== false ? " checked" : ""}> Mails</label>
         <label class="small"><input type="checkbox" data-ms="calendar"${st.calendar !== false ? " checked" : ""}> Kalender</label>
         <label class="small"><input type="checkbox" data-ms="files"${st.files !== false ? " checked" : ""}> OneDrive und SharePoint</label>
+        <label class="small" title="Antworten und Mails an andere legt das Modell nur als Entwurf ab; senden darf es nur an den Benutzer selbst. Braucht zusätzlich Mail.ReadWrite und Mail.Send."><input type="checkbox" data-ms="mail_write"${st.mail_write ? " checked" : ""}> Entwürfe anlegen, senden nur an sich selbst</label>
         <label class="small" title="Sonst muss jeder Benutzer die Werkzeuge in jedem Chat selbst einschalten"><input type="checkbox" data-ms="default_on"${st.default_on !== false ? " checked" : ""}> in jedem neuen Chat eingeschaltet</label>
         <button class="btn small" onclick="solM365()">Speichern</button></div>
       ${x.enabled ? `<p class="hint" style="margin-top:6px">${ms.ready ? `<span class="dot ok"></span> In Open WebUI eingerichtet.` : `<span class="dot warn"></span> ${esc(ms.error || "Noch nicht eingerichtet: nach dem Speichern „Übernehmen“.")}`}</p>` : ""}

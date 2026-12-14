@@ -121,7 +121,8 @@ IMAGES = {
     "hermes-bridge-slim": "python:3.12-slim",  # bridge without a local Hermes (mode connect)
     "docpreview": "gotenberg/gotenberg:8",
     "m365": "formica-m365:local",
-    "m365read": "python:3.12-slim",  # app/services/m365read/server.py: files and attachments as text
+    "m365read": "python:3.12-slim",
+    "m365guard": "python:3.12-slim",  # app/services/m365guard/guard.py: checks mail-writing calls  # app/services/m365read/server.py: files and attachments as text
     "hermes-egress": "python:3.12-slim",  # app/services/egress/proxy.py: Hermes' allow-list proxy
     "docuware": "python:3.12-slim",  # runs app/services/docuware/server.py (standard library only)  # built from services/m365 (npm release, pinned)
     "terminal": "ghcr.io/open-webui/open-terminal:0.19.1",  # full image: the only one with multi-user mode
@@ -150,6 +151,7 @@ MODULES = [
     ("hermes-bridge", "Hermes-Bridge", "Verbindet Open WebUI mit Hermes, ordnet jedem Benutzer sein Profil zu", True),
     ("docuware", "DocuWare", "MCP-Server für das DocuWare-Archiv, je Benutzer mit dessen DocuWare-Rechten", True),
     ("m365", "Microsoft 365", "MCP-Server für Outlook, Kalender, OneDrive und SharePoint, je Benutzer mit dessen Rechten", True),
+    ("m365guard", "Microsoft-365-Wächter", "Prüft Schreibzugriffe auf Mails: Entwürfe ja, Senden nur an den Benutzer selbst", True),
     ("m365read", "Microsoft-365-Dokumente", "Liest Dateien aus OneDrive/SharePoint und Mail-Anhänge als Text (über Docling)", True),
     ("docpreview", "Dokumentvorschau", "Gotenberg (LibreOffice): zeigt Word, Excel und PowerPoint von Hermes als PDF an", True),
     ("terminal", "Open Terminal", "Arbeitsrechner für das Modell im Chat: Shell, Dateien, Python (je Benutzer ein eigenes Konto)", True),
@@ -182,7 +184,7 @@ CATALOG = [
      "services": ["docuware"]},
     {"id": "m365", "label": "Microsoft 365", "icon": "mail",
      "desc": "Outlook, Kalender, OneDrive und SharePoint im Chat, nur lesend, jeder Benutzer mit seinen eigenen Rechten",
-     "services": ["m365", "m365read"]},
+     "services": ["m365", "m365guard", "m365read"]},
     {"id": "terminal", "label": "Open Terminal", "icon": "terminal",
      "desc": "Arbeitsrechner für das Modell im Chat: Dateien bearbeiten, Python und Shell ausführen, nur für gewählte Gruppen",
      "services": ["terminal"]},
@@ -514,7 +516,8 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 # an own Entra app (empty: the one of the user sign-in), read-only areas
                 "m365": {"tenant": "", "client_id": "", "client_secret": "",
                          "mail": True, "calendar": True, "files": True,
-                         "default_on": True},  # switched on in every new chat (else per chat by the user)
+                         "default_on": True,   # switched on in every new chat (else per chat by the user)
+                         "mail_write": False},  # drafts, and sending to oneself (m365guard checks)
                 }.get(sid, {})
     settings.update(raw.get("settings") or {})
     return {"enabled": bool(cat.get("core") or raw.get("enabled")), "routing": routing, "settings": settings}
@@ -918,13 +921,19 @@ M365_ID = "m365"  # Open WebUI's tool server id; its OAuth client is "mcp:m365"
 M365_TOOLS = {
     "mail": r"list-mail|get-mail|list-shared-mailbox-attachments|get-shared-mailbox-attachment|get-mailbox-settings",
     "calendar": r"list-calendar|get-calendar|calendar-view|list-calendars|get-specific-calendar-view",
-    "files": r"list-drives|get-drive|search-onedrive|list-folder-files|sharepoint-site(s)?(-drive|-item|-list|-by-path|$)"
-             r"|search-sharepoint",
+    # (list|get)- in front: the pattern is anchored at the start of the tool name (up to 0.9.10 the
+    # SharePoint site tools were missing because of that)
+    "files": r"list-drives|get-drive|search-onedrive|list-folder-files"
+             r"|(list|get)-sharepoint-site(s)?(-drive|-item|-list|-by-path|$)|search-sharepoint",
+    # writing, guarded by m365guard: drafts always, sending only to the user himself
+    "mail_write": r"send-mail$|send-draft-message$|update-mail-message$|create-draft-email$"
+                  r"|create-reply-draft$|create-reply-all-draft$|create-forward-draft$",
 }
 M365_PERMISSIONS = {  # delegated Graph permissions the tools above need (ms-365-mcp-server --list-permissions)
     "mail": ["Mail.Read", "Mail.Read.Shared", "MailboxSettings.Read"],
     "calendar": ["Calendars.Read", "Calendars.Read.Shared", "Group.Read.All"],
     "files": ["Files.Read", "Sites.Read.All"],
+    "mail_write": ["Mail.ReadWrite", "Mail.Send"],
 }
 
 
@@ -940,7 +949,10 @@ def m365_app(cfg: dict) -> dict:
 
 def m365_areas(cfg: dict) -> list[str]:
     st = solution_conf(cfg, "m365")["settings"]
-    return [a for a in ("mail", "calendar", "files") if st.get(a, True)]
+    areas = [a for a in ("mail", "calendar", "files") if st.get(a, True)]
+    if "mail" in areas and st.get("mail_write"):
+        areas.append("mail_write")
+    return areas
 
 
 def m365_redirect(cfg: dict) -> str:
@@ -1428,7 +1440,7 @@ def render_compose(cfg: dict) -> dict:
     if "m365" in active and m365.get("client_info") and m365.get("key") == m365_key(cfg):
         # registered once by m365_sync (Open WebUI's OAuth client at the server, encrypted with its secret)
         tool_servers.append({
-            "type": "mcp", "url": "http://m365:3000/mcp", "path": "", "auth_type": "oauth_2.1", "key": "",
+            "type": "mcp", "url": "http://m365guard:8000/mcp", "path": "", "auth_type": "oauth_2.1", "key": "",
             "config": {"enable": True,
                        "access_grants": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]},
             "info": {"id": M365_ID, "name": "Microsoft 365",
@@ -1705,7 +1717,8 @@ def render_compose(cfg: dict) -> dict:
         services["m365"] = {
             "image": IMAGES["m365"], "restart": "unless-stopped", "networks": ["formica"],
             "build": {"context": str(HOME / "app" / "services" / "m365")},
-            "command": ["--http", "3000", "--org-mode", "--read-only", "--enable-dynamic-registration",
+            "command": ["--http", "3000", "--org-mode", *([] if "mail_write" in m365_areas(cfg) else ["--read-only"]),
+                        "--enable-dynamic-registration",
                         "--public-url", webui_url(cfg) + M365_PATH,
                         # download links for files and mail attachments, served on their own port inside the
                         # network only (not through Caddy); m365read turns them into text
@@ -1716,6 +1729,12 @@ def render_compose(cfg: dict) -> dict:
                             "MS365_MCP_CLIENT_SECRET": a["client_secret"],
                             "MS365_MCP_ALLOWED_REDIRECT_URIS": m365_redirect(cfg),
                             "MS365_MCP_ATTACHMENT_URL_BASE": "http://m365:3001"}}
+        services["m365guard"] = {  # Open WebUI talks to the guard; it checks the mail-writing calls
+            "image": IMAGES["m365guard"], "restart": "unless-stopped", "networks": ["formica"],
+            "command": ["python3", "-u", "/app/guard.py"],
+            "volumes": [str(HOME / "app" / "services" / "m365guard") + ":/app:ro"],
+            "environment": {"MG_UPSTREAM": "http://m365:3000"},
+            "deploy": {"resources": {"limits": {"memory": "256m"}}}}
         services["m365read"] = {
             "image": IMAGES["m365read"], "restart": "unless-stopped", "networks": ["formica"],
             "command": ["python3", "-u", "/app/server.py"],
@@ -4234,7 +4253,7 @@ class Handler(BaseHTTPRequestHandler):
                                 st[k] = str(ds[k]).strip()
                         if ds.get("client_secret") and ds["client_secret"] != "********":
                             st["client_secret"] = ds["client_secret"].strip()
-                        for k in ("mail", "calendar", "files", "default_on"):
+                        for k in ("mail", "calendar", "files", "default_on", "mail_write"):
                             if k in ds:
                                 st[k] = bool(ds[k])
                     if sid == "genui":

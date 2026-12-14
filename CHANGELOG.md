@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.10.0
+- **Microsoft 365: Mail-Entwürfe und Senden an sich selbst** (Schalter auf der Karte, Standard aus; braucht zusätzlich `Mail.ReadWrite` und `Mail.Send`). Antworten, Weiterleitungen und neue Mails an andere legt das Modell nur als Entwurf im Ordner Entwürfe des Benutzers ab; er prüft und sendet selbst in Outlook. Senden darf das Modell nur an die eigene Adresse des Benutzers.
+- Neuer Dienst **m365guard** zwischen Open WebUI und dem Microsoft-365-Server: prüft jeden schreibenden Aufruf. send-mail nur, wenn alle Empfänger (An, Cc, Bcc) die eigene Adresse sind (laut Microsoft Graph, /me); send-draft-message nur für Entwürfe an sich selbst; update-mail-message nur für Entwürfe; alle anderen schreibenden Werkzeuge werden abgelehnt, auch wenn sie freigeschaltet wären. Jede Entscheidung steht im Log von m365guard.
+- Behoben: Die SharePoint-Werkzeuge für Sites (Bibliotheken einer Site, Elemente, Listen) waren nicht freigeschaltet, weil das Muster nur am Anfang des Werkzeugnamens prüft. Deshalb kam das Modell nicht in die Bibliotheken von Team-Sites.
+
 ## 0.9.10
 - Microsoft 365: Hinweise für das Modell zu den Grenzen von Microsoft Graph bei der Mailsuche ($search nicht mit $orderby/$filter, Sortierung nur mit passendem $filter, kein contains() auf Absender, Umlaut-Schreibweisen) und zum Weg in SharePoint. Sie kommen mit dem Werkzeug „Dokumente lesen“ in jeden Chat, in dem Microsoft 365 eingeschaltet ist. Spart Fehlversuche wie SearchWithOrderBy und InefficientFilter.
 
