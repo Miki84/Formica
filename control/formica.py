@@ -361,6 +361,27 @@ def _merge(base: dict, over: dict) -> dict:
     return out
 
 
+def bare_host(v: str) -> str:
+    """https://ki.domain.de/ -> ki.domain.de (the field wants a name, a pasted URL is common)."""
+    v = (v or "").strip()
+    v = re.sub(r"^[a-zA-Z][a-zA-Z0-9+.-]*://", "", v)
+    return v.split("/", 1)[0].split("?", 1)[0].strip().strip(".").lower()
+
+
+def normalize_names(cfg: dict) -> bool:
+    g, changed = cfg["general"], False
+    for k in ("host", "sub_domain"):
+        v = bare_host(g.get(k, ""))
+        if ":" in v and not v.startswith("["):
+            v = v.split(":", 1)[0]  # the ports have their own fields
+        if v != g.get(k, ""):
+            g[k], changed = v, True
+    v = (cfg["sso"].get("base_url") or "").strip().rstrip("/")
+    if v != cfg["sso"].get("base_url", ""):
+        cfg["sso"]["base_url"], changed = v, True
+    return changed
+
+
 def load_config() -> dict:
     with _lock:
         raw = json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
@@ -378,6 +399,8 @@ def load_config() -> dict:
             changed = True
         if "admin" in cfg:
             cfg.pop("admin")
+            changed = True
+        if normalize_names(cfg):  # up to 0.9.4 a pasted https://… stayed in the host field
             changed = True
         if changed or not CONFIG.exists():
             save_config(cfg)
@@ -3561,6 +3584,7 @@ def update_from_form(cfg: dict, data: dict) -> dict:
                 continue  # empty field: keep the stored key
             cfg[section][k] = v
     cfg["backend"]["url"] = normalize_backend_url(cfg["backend"]["url"])
+    normalize_names(cfg)
     return cfg
 
 

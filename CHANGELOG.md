@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.9.5
+- Hostname: Eine eingefügte Adresse wie `https://ki.domain.de/` wird zum reinen Namen `ki.domain.de` (auch „Subdomains unter“, ohne Port und Pfad). Vorher landete `https://` doppelt in den Adressen, z. B. in der Umleitungs-URI für Entra ID. Bestehende Einstellungen werden beim Start bereinigt.
+
 ## 0.9.4
 - **Start-Skill „Angebotsvergleich“**: vergleicht zwei oder mehr Lieferantenangebote (PDF, Word, Excel, Bild, Text), optional gegen eine Anfrage, und erstellt eine Excel-Datei mit den Blättern Übersicht, Positionsvergleich sowie Prüfung und Hinweise. Netto-Werte, keine erzwungenen Zuordnungen, keine Rangfolge ohne vergleichbaren Umfang. E-Mail-Entwürfe an Anforderer und Lieferanten gibt das Modell im Chat aus, solange es kein Werkzeug für Outlook-Entwürfe gibt. Wird beim nächsten „Übernehmen“ in Open WebUI angelegt.
 - **Dateien erzeugen, Excel**: Geldspalten mit zwei Nachkommastellen und Währungsformat (`money_columns`, `currency`), Status- und Hinweiszellen werden eingefärbt (gelb fehlend/unklar, orange Abweichung, rot kritisch/nicht angeboten, grün erfüllt), lange Texte umbrochen.
