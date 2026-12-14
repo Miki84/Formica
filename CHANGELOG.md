@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.10.1
+- Microsoft 365: Ändern sich die Bereiche (z. B. „Entwürfe anlegen“ eingeschaltet), registriert Formica Open WebUI neu beim Microsoft-365-Server. Sonst fragte Open WebUI bei der Anmeldung weiter nur die alten Leserechte an, und das Anlegen von Entwürfen scheiterte mit 403 (Mail.ReadWrite fehlt im Token). Die Benutzer verbinden sich danach einmal neu.
+
 ## 0.10.0
 - **Microsoft 365: Mail-Entwürfe und Senden an sich selbst** (Schalter auf der Karte, Standard aus; braucht zusätzlich `Mail.ReadWrite` und `Mail.Send`). Antworten, Weiterleitungen und neue Mails an andere legt das Modell nur als Entwurf im Ordner Entwürfe des Benutzers ab; er prüft und sendet selbst in Outlook. Senden darf das Modell nur an die eigene Adresse des Benutzers.
 - Neuer Dienst **m365guard** zwischen Open WebUI und dem Microsoft-365-Server: prüft jeden schreibenden Aufruf. send-mail nur, wenn alle Empfänger (An, Cc, Bcc) die eigene Adresse sind (laut Microsoft Graph, /me); send-draft-message nur für Entwürfe an sich selbst; update-mail-message nur für Entwürfe; alle anderen schreibenden Werkzeuge werden abgelehnt, auch wenn sie freigeschaltet wären. Jede Entscheidung steht im Log von m365guard.

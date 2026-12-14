@@ -1028,7 +1028,9 @@ def m365_state() -> dict:
 def m365_key(cfg: dict) -> str:
     """What the stored OAuth registration in Open WebUI depends on: changes mean registering again."""
     a = m365_app(cfg)
-    return hashlib.sha256(f"{webui_url(cfg)}|{a['tenant']}|{a['client_id']}".encode()).hexdigest()[:16]
+    # the scopes belong to the registration too: with mail_write on, Open WebUI must ask for Mail.ReadWrite/Send
+    areas = ",".join(sorted(m365_areas(cfg)))
+    return hashlib.sha256(f"{webui_url(cfg)}|{a['tenant']}|{a['client_id']}|{areas}".encode()).hexdigest()[:16]
 
 
 def openui_local(cfg: dict) -> bool:
