@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.9.7
+- Eigenes Zertifikat: Open WebUI vertraut jetzt der hochgeladenen Zertifikatskette. Ruft Open WebUI seine eigene https-Adresse auf (Anmeldung von MCP-Werkzeugen wie Microsoft 365), schlug das mit neueren Stammzertifikaten fehl, die in der CA-Liste des Open-WebUI-Images fehlen (z. B. SwissSign 2022): „self-signed certificate in certificate chain“. Formica gibt Open WebUI eine aktuelle CA-Liste plus die Kette des eigenen Zertifikats.
+
 ## 0.9.6
 - Entra-Gruppen: Hinweis, warum Open WebUI je Objekt-ID eine Gruppe anlegt und wie Entra stattdessen nur die zugewiesenen Gruppen mit Namen schickt (`cloud_displayname`). Neuer Knopf „Gruppen mit ID-Namen löschen“ entfernt die automatisch angelegten Gruppen mit einer ID als Namen; andere Gruppen bleiben.
 - Formica-Verwaltung: Admin- und Lese-Gruppe als Objekt-ID oder Name (Groß-/Kleinschreibung egal), damit die Anmeldung auch funktioniert, wenn Entra Gruppennamen schickt.

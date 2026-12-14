@@ -817,6 +817,23 @@ def webui_url(cfg: dict) -> str:
 CERT_DIR = STACK / "caddy" / "certs"  # own certificate (PEM), mounted into Caddy as /certs
 
 
+SYSTEM_CA = Path("/etc/ssl/certs/ca-certificates.crt")  # Alpine, current Mozilla list
+CA_BUNDLE = STACK / "caddy" / "ca-bundle.pem"         # for Open WebUI's calls to its own address
+
+
+def ca_bundle_text(cfg: dict) -> str:
+    """With an own certificate: today's public CAs plus the CA certificates of the uploaded chain. Open WebUI
+    calls its own https address (sign-in of MCP tools); its image trusts an older CA list, in which newer
+    roots (e.g. SwissSign 2022) are missing. '' when not needed."""
+    if cfg["general"]["access"] != "cert" or not SYSTEM_CA.exists() or not (CERT_DIR / "cert.pem").exists():
+        return ""
+    pems = re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",
+                      (CERT_DIR / "cert.pem").read_text(errors="replace"), re.S)
+    if len(pems) < 2:  # no chain uploaded: the public list has to do
+        return ""
+    return SYSTEM_CA.read_text() + "\n# Kette des eigenen Zertifikats (Formica)\n" + "\n".join(pems[1:]) + "\n"
+
+
 def cert_info() -> dict | None:
     """Names, expiry and issuer of the uploaded certificate (openssl), or None."""
     crt = CERT_DIR / "cert.pem"
@@ -1367,6 +1384,9 @@ def render_compose(cfg: dict) -> dict:
     }
     if c["task_model"]:
         webui_env["TASK_MODEL_EXTERNAL"] = c["task_model"]
+    if ca_bundle_text(cfg):  # aiohttp (OAuth, MCP), requests and httpx all use this list then
+        webui_env.update({k: "/etc/formica/ca-bundle.pem" for k in
+                          ("AIOHTTP_CLIENT_SSL_CERT_FILE", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")})
     ms = user_sso(cfg)
     if ms:
         webui_env.update({
@@ -1520,7 +1540,8 @@ def render_compose(cfg: dict) -> dict:
             "restart": "unless-stopped",
             "depends_on": depends,
             "environment": webui_env,
-            "volumes": ["openwebui_data:/app/backend/data"],
+            "volumes": ["openwebui_data:/app/backend/data"]
+            + (["./caddy/ca-bundle.pem:/etc/formica/ca-bundle.pem:ro"] if ca_bundle_text(cfg) else []),
             "networks": ["formica"],
         },
         "postgres": {
@@ -1787,6 +1808,9 @@ def render(cfg: dict) -> None:
     compose.write_text(head + to_yaml(render_compose(cfg)) + "\n")
     os.chmod(compose, 0o600)  # holds the database passwords
     (STACK / "caddy" / "Caddyfile").write_text(render_caddyfile(cfg))
+    bundle = ca_bundle_text(cfg)
+    if bundle:
+        CA_BUNDLE.write_text(bundle)
     if openui_local(cfg):
         (OPENUI_DIR / "dist").mkdir(parents=True, exist_ok=True)  # bind mount; filled by openui_sync
     (STACK / "searxng").mkdir(parents=True, exist_ok=True)
