@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.9.10
+- Microsoft 365: Hinweise für das Modell zu den Grenzen von Microsoft Graph bei der Mailsuche ($search nicht mit $orderby/$filter, Sortierung nur mit passendem $filter, kein contains() auf Absender, Umlaut-Schreibweisen) und zum Weg in SharePoint. Sie kommen mit dem Werkzeug „Dokumente lesen“ in jeden Chat, in dem Microsoft 365 eingeschaltet ist. Spart Fehlversuche wie SearchWithOrderBy und InefficientFilter.
+
 ## 0.9.9
 - Microsoft 365: „in jedem neuen Chat eingeschaltet“ (Standard an). Bisher musste jeder Benutzer „Microsoft 365“ und „Dokumente lesen“ in jedem Chat selbst über das Werkzeug-Symbol einschalten; ohne das hatte das Modell keinen Zugriff auf Mails und Dateien und suchte stattdessen in den Wissensdatenbanken. Gilt für alle Modelle ohne eigene Werkzeug-Einstellung.
 

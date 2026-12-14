@@ -21,7 +21,7 @@ import urllib.request
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-VERSION = "1.0"
+VERSION = "1.1"
 KEY = os.environ.get("MR_KEY", "")
 DOCLING = os.environ.get("MR_DOCLING", "").rstrip("/")
 INTERNAL = os.environ.get("MR_INTERNAL", "m365").lower()
@@ -109,6 +109,17 @@ def t_read(args: dict) -> dict:
     return out
 
 
+# Microsoft Graph rejects some query combinations for mail; models try them first and waste calls.
+INSTRUCTIONS = """Hinweise für die Microsoft-365-Werkzeuge (Microsoft Graph):
+Mails suchen:
+- $search nie zusammen mit $orderby oder $filter verwenden (Fehler SearchWithOrderBy). $search liefert nach Relevanz sortiert: mit top 25 holen und selbst nach receivedDateTime sortieren. Absender: search "from:nachname", Betreff: "subject:wort".
+- Neueste Mails eines bekannten Absenders: filter "receivedDateTime ge 2000-01-01T00:00:00Z and from/emailAddress/address eq 'name@domain.de'" mit orderby "receivedDateTime desc". Eigenschaften aus $orderby müssen in $filter zuerst vorkommen, sonst InefficientFilter.
+- contains() auf Absender- oder Betreff-Felder und $count vermeiden (InefficientFilter).
+- Ist die Mail-Adresse unbekannt: erst mit $search "from:nachname" suchen, Adresse aus dem Treffer nehmen, dann bei Bedarf mit $filter weiter.
+- Umlaute: bei Namen mit ß oder Umlaut auch die Schreibweise mit ss/ae/oe/ue versuchen.
+Dateien: Inhalt nur über get-download-url und dann m365_dokument_lesen. SharePoint: search-sharepoint-sites → Site-ID (host,guid,guid) → list-sharepoint-site-drives → list-folder-files mit item-id root; IDs nie selbst zusammensetzen.
+Bei einem Fehler die Meldung lesen und die Abfrage danach anpassen, nicht dieselbe Abfrage wiederholen."""
+
 TOOLS = {
     "m365_dokument_lesen": (
         t_read,
@@ -184,8 +195,7 @@ class Handler(BaseHTTPRequestHandler):
             return ok({"protocolVersion": params.get("protocolVersion") or "2025-03-26",
                        "capabilities": {"tools": {"listChanged": False}},
                        "serverInfo": {"name": "Microsoft 365 Dokumente", "version": VERSION},
-                       "instructions": "Liest Dateien aus OneDrive/SharePoint und Mail-Anhänge als Text, "
-                                       "über einen Link aus get-download-url."})
+                       "instructions": INSTRUCTIONS})
         if method == "ping":
             return ok({})
         if method == "tools/list":
