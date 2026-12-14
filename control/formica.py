@@ -2137,6 +2137,38 @@ def wanted_groups(cfg: dict) -> list[str]:
     return sorted(set(n8n) | set(terminal_groups(cfg)))
 
 
+UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+
+
+def oauth_id_groups_cleanup(log) -> bool:
+    """Delete the Open WebUI groups that the Entra sign-in created with an object ID as name (Entra sends IDs
+    unless it is set to send display names). Only groups named like an ID and created automatically via OAuth."""
+    cfg = load_config()
+    try:
+        token = owui_admin_token(cfg, log, "Gruppen aufräumen")
+        if not token:
+            return False
+        code, body = owui_call(token, "GET", "/api/v1/groups/")
+        if code != 200:
+            raise RuntimeError(f"Gruppen lesen: {code} {body[:200]}")
+        doomed = [g for g in json.loads(body) if UUID_RE.match(g.get("name") or "")
+                  and "created automatically via OAuth" in (g.get("description") or "")]
+        n = 0
+        for g in doomed:
+            code, body = owui_call(token, "DELETE", f"/api/v1/groups/id/{g['id']}/delete")
+            if code == 200:
+                n += 1
+            else:
+                log(f"{g['name']}: {code} {body[:160]}")
+        msg = f"Open WebUI: {n} automatisch angelegte Gruppe(n) mit ID als Namen gelöscht"
+        log(msg)
+        event(msg)
+        return True
+    except Exception as e:  # noqa: BLE001
+        log(f"Gruppen aufräumen: {e}")
+        return False
+
+
 def groups_sync(log) -> bool:
     """Read the ids of the Open WebUI groups that n8n tools and Open Terminal are limited to;
     restart Open WebUI if they changed."""
@@ -3518,10 +3550,13 @@ def entra_finish(cfg: dict, code: str, state: str) -> dict:
     if re.match(r"^[0-9a-f-]{36}$", so["tenant"].lower()) and claims.get("tid", "").lower() != so["tenant"].lower():
         raise PermissionError("Konto aus einem anderen Verzeichnis (Tenant)")
     email = (claims.get("email") or claims.get("preferred_username") or claims.get("upn") or "").strip().lower()
-    groups = set(claims.get("groups") or [])
+    # object IDs, or display names when Entra sends those (groups assigned to the app + cloud_displayname)
+    groups = {str(g).strip().lower() for g in claims.get("groups") or []}
+
+    def member(k: str) -> bool:
+        return bool(so.get(k)) and str(so[k]).strip().lower() in groups
     entry = find_admin(cfg, email) if email else None
-    role = entry["role"] if entry else ("admin" if so.get("admin_group") and so["admin_group"] in groups else
-                                        "viewer" if so.get("viewer_group") and so["viewer_group"] in groups else None)
+    role = entry["role"] if entry else ("admin" if member("admin_group") else "viewer" if member("viewer_group") else None)
     if not role:
         raise PermissionError(f"{email or 'Dieses Konto'} ist in Formica nicht als Admin eingetragen.")
     if not entry:  # a member of an admin group: listed, so the others see who has access
@@ -4007,6 +4042,10 @@ class Handler(BaseHTTPRequestHandler):
             if code == 0:
                 code, out = rclone(cfg["backup"], "lsf", rclone_path(cfg["backup"]), timeout=120)
             return self._json(200, {"ok": code == 0, "output": out.strip()[-600:]})
+        if path == "/api/owui-groups-cleanup":
+            if not JOB.start("Open-WebUI-Gruppen aufräumen", [oauth_id_groups_cleanup]):
+                return self._json(409, {"error": "Es läuft bereits ein Vorgang."})
+            return self._json(200, {"ok": True})
         if path == "/api/cleanup":
             if "auto" in data:
                 cfg = load_config()

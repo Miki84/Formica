@@ -569,6 +569,8 @@
           <div><label class="switch"><input type="checkbox" id="users.sso_only"> nur Microsoft-Anmeldung (Passwort-Formular ausblenden)</label>
             <label class="switch"><input type="checkbox" id="users.sso_roles"> Zugriff nur mit App-Rolle <code>user</code> oder <code>admin</code> (in Entra unter „App-Rollen“ anlegen und zuweisen; <code>admin</code> wird Open-WebUI-Admin)</label>
             <label class="switch"><input type="checkbox" id="users.sso_groups"> Entra-Gruppen als Open-WebUI-Gruppen übernehmen (Gruppenanspruch in der Tokenkonfiguration nötig)</label>
+            <div class="hint" style="margin:2px 0 6px 26px">Entra schickt normalerweise nur die Objekt-IDs, und zwar aller Gruppen des Benutzers: Open WebUI legt dann je ID eine Gruppe an. Für lesbare Namen und nur die nötigen Gruppen im Gruppenanspruch „Der Anwendung zugewiesene Gruppen“ wählen, im Manifest bei <code>groups</code> die Eigenschaft <code>cloud_displayname</code> ergänzen und die Gruppen der App zuweisen (Entra ID P1).
+              <button class="btn small" type="button" onclick="owuiGroupsCleanup()">Gruppen mit ID-Namen löschen</button></div>
             <input type="text" id="users.sso_domains" placeholder="erlaubte E-Mail-Domänen, z. B. domain.de (leer = alle des Tenants)" style="margin-top:6px"></div></div>
       </div>
 
@@ -607,8 +609,8 @@
         <div class="row"><label class="lbl" for="sso.client_id">Anwendungs-ID (Client)</label><div><input type="text" id="sso.client_id"></div></div>
         <div class="row"><label class="lbl" for="sso.client_secret">Geheimer Clientschlüssel</label><div><input type="password" id="sso.client_secret" autocomplete="new-password"></div></div>
         <div class="row"><label class="lbl" for="sso.base_url">Adresse der Formica-Verwaltung</label><div><input type="text" id="sso.base_url" placeholder="https://formica.domain.local"><div class="hint">So, wie Admins Formica im Browser öffnen (https).</div></div></div>
-        <div class="row"><label class="lbl" for="sso.admin_group">Gruppe „Admin“ (Objekt-ID)</label><div><input type="text" id="sso.admin_group" placeholder="optional"></div></div>
-        <div class="row"><label class="lbl" for="sso.viewer_group">Gruppe „Nur lesen“ (Objekt-ID)</label><div><input type="text" id="sso.viewer_group" placeholder="optional"></div></div>
+        <div class="row"><label class="lbl" for="sso.admin_group">Gruppe „Admin“ (Objekt-ID oder Name)</label><div><input type="text" id="sso.admin_group" placeholder="optional"></div></div>
+        <div class="row"><label class="lbl" for="sso.viewer_group">Gruppe „Nur lesen“ (Objekt-ID oder Name)</label><div><input type="text" id="sso.viewer_group" placeholder="optional"></div></div>
         <div class="flex"><button class="btn primary" onclick="saveSso()">Speichern</button><span class="muted small">Wirkt sofort, ohne „Übernehmen“.</span></div>
         <div id="sso-msg"></div>
       </form>
@@ -1410,6 +1412,12 @@ async function loadCleanup() {
     : "Keine alten Images.") + (c.build_cache && !/^0B/.test(c.build_cache) ? ` · Build-Cache: ${esc(c.build_cache)}` : "") + ` · frei: ${esc(d.free_h || "?")}<br>`;
   h += `<label><input type="checkbox" ${c.auto ? "checked" : ""} ${ME && ME.role === "viewer" ? "disabled" : ""} onchange="cleanupAuto(this.checked)"> automatisch aufräumen (nach Updates und wenn der Speicher knapp wird)</label>`;
   $("c-clean").innerHTML = h;
+}
+async function owuiGroupsCleanup() {
+  if (!confirm("Alle Gruppen in Open WebUI löschen, die bei der Entra-Anmeldung automatisch mit einer Objekt-ID als Namen angelegt wurden? Andere Gruppen bleiben.")) return;
+  const r = await api("/api/owui-groups-cleanup", {});
+  if (!r.ok) return alert(r.error);
+  pollJob();
 }
 async function cleanupAuto(on) { const r = await api("/api/cleanup", { auto: on }); if (!r.ok) alert(r.error); }
 async function cleanup() {

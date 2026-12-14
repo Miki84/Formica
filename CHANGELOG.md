@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.9.6
+- Entra-Gruppen: Hinweis, warum Open WebUI je Objekt-ID eine Gruppe anlegt und wie Entra stattdessen nur die zugewiesenen Gruppen mit Namen schickt (`cloud_displayname`). Neuer Knopf „Gruppen mit ID-Namen löschen“ entfernt die automatisch angelegten Gruppen mit einer ID als Namen; andere Gruppen bleiben.
+- Formica-Verwaltung: Admin- und Lese-Gruppe als Objekt-ID oder Name (Groß-/Kleinschreibung egal), damit die Anmeldung auch funktioniert, wenn Entra Gruppennamen schickt.
+
 ## 0.9.5
 - Hostname: Eine eingefügte Adresse wie `https://ki.domain.de/` wird zum reinen Namen `ki.domain.de` (auch „Subdomains unter“, ohne Port und Pfad). Vorher landete `https://` doppelt in den Adressen, z. B. in der Umleitungs-URI für Entra ID. Bestehende Einstellungen werden beim Start bereinigt.
 
