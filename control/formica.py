@@ -513,7 +513,8 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                              "ca_pem": "", "insecure": False},
                 # an own Entra app (empty: the one of the user sign-in), read-only areas
                 "m365": {"tenant": "", "client_id": "", "client_secret": "",
-                         "mail": True, "calendar": True, "files": True},
+                         "mail": True, "calendar": True, "files": True,
+                         "default_on": True},  # switched on in every new chat (else per chat by the user)
                 }.get(sid, {})
     settings.update(raw.get("settings") or {})
     return {"enabled": bool(cat.get("core") or raw.get("enabled")), "routing": routing, "settings": settings}
@@ -1500,9 +1501,16 @@ def render_compose(cfg: dict) -> dict:
     # Defaults for every model without own settings (a model's own settings win). Open WebUI calls
     # tools natively since 0.12: the model decides when to search, draw, recall or load a skill.
     meta = {}
+    tool_ids = []
     gu = solution_conf(cfg, "genui")
     if gu["enabled"] and gu["settings"].get("default_on", True):
-        meta["toolIds"] = [OPENUI["tool_id"]]  # the OpenUI tool switched on
+        tool_ids.append(OPENUI["tool_id"])  # the OpenUI tool switched on
+    ms = solution_conf(cfg, "m365")
+    if ms["enabled"] and ms["settings"].get("default_on", True) and m365_state().get("client_info"):
+        # Microsoft 365 and its document reader in every new chat; who has not signed in yet is asked to
+        tool_ids += [f"server:mcp:{M365_ID}", "server:mcp:m365read"]
+    if tool_ids:
+        meta["toolIds"] = tool_ids
     if c.get("agentic", True):
         web = webui_env.get("ENABLE_WEB_SEARCH") == "true"
         img = webui_env.get("ENABLE_IMAGE_GENERATION") == "true"
@@ -4226,7 +4234,7 @@ class Handler(BaseHTTPRequestHandler):
                                 st[k] = str(ds[k]).strip()
                         if ds.get("client_secret") and ds["client_secret"] != "********":
                             st["client_secret"] = ds["client_secret"].strip()
-                        for k in ("mail", "calendar", "files"):
+                        for k in ("mail", "calendar", "files", "default_on"):
                             if k in ds:
                                 st[k] = bool(ds[k])
                     if sid == "genui":

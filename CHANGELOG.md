@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.9.9
+- Microsoft 365: „in jedem neuen Chat eingeschaltet“ (Standard an). Bisher musste jeder Benutzer „Microsoft 365“ und „Dokumente lesen“ in jedem Chat selbst über das Werkzeug-Symbol einschalten; ohne das hatte das Modell keinen Zugriff auf Mails und Dateien und suchte stattdessen in den Wissensdatenbanken. Gilt für alle Modelle ohne eigene Werkzeug-Einstellung.
+
 ## 0.9.8
 - **Microsoft 365: Dokumente lesen.** Bisher sah das Modell in OneDrive und SharePoint nur Namen und Metadaten. Jetzt holt es sich mit `get-download-url` einen kurzlebigen Download-Link (Dateien und Mail-Anhänge) und liest den Inhalt mit dem neuen Werkzeug „Microsoft 365: Dokumente lesen“ (Dienst `m365read`) als Text: PDF, Word, Excel, PowerPoint und Bilder über Docling, Textformate direkt. Lange Dokumente abschnittsweise. Es nimmt nur Links von SharePoint/OneDrive und vom Microsoft-365-Dienst in Formica an; Zugangsdaten liegen dort keine, der Link trägt die Rechte des Benutzers. Die Werkzeugbeschreibung erklärt dem Modell auch den Weg zu SharePoint-Bibliotheken (Site-ID → Bibliotheken → Ordner), damit es keine IDs mehr selbst zusammensetzt.
 - Der Microsoft-365-Dienst stellt Download-Links für Mail-Anhänge auf einem eigenen Port nur im internen Netz bereit (nicht über Caddy).
