@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.10.2
+- DocuWare: Ein Chat-Benutzer wird nie dem Dienstkonto zugeordnet, auch wenn das Dienstkonto in DocuWare dieselbe E-Mail-Adresse trägt (sonst bekäme er dessen Rechte bzw. die Anmeldung scheiterte mit „Invalid user credentials“). Haben mehrere DocuWare-Benutzer dieselbe E-Mail-Adresse, bricht Formica mit einer klaren Meldung ab, statt den ersten Treffer zu nehmen.
+
 ## 0.10.1
 - Microsoft 365: Ändern sich die Bereiche (z. B. „Entwürfe anlegen“ eingeschaltet), registriert Formica Open WebUI neu beim Microsoft-365-Server. Sonst fragte Open WebUI bei der Anmeldung weiter nur die alten Leserechte an, und das Anlegen von Entwürfen scheiterte mit 403 (Mail.ReadWrite fehlt im Token). Die Benutzer verbinden sich danach einmal neu.
 

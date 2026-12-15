@@ -162,9 +162,17 @@ def dw_user_for(user: dict) -> str:
         users = data.get("User") or data.get("Users") or []
         with LOCK:
             _users = (time.time(), users)
-    for u in users:
-        if (u.get("EMail") or "").strip().lower() == email:
-            return u.get("Name") or ""
+    hits = [u.get("Name") or "" for u in users if (u.get("EMail") or "").strip().lower() == email]
+    # never act as the service account itself (it would hand out its own, usually wider rights)
+    own = [n for n in hits if n and n.lower() != USER.strip().lower()]
+    if len(own) == 1:
+        return own[0]
+    if len(own) > 1:
+        raise DWError(f"Mehrere DocuWare-Benutzer haben die E-Mail-Adresse {email} ({', '.join(own)}): "
+                      "in DocuWare eindeutig machen.")
+    if hits:
+        raise DWError(f"Die E-Mail-Adresse {email} gehört in DocuWare nur dem Dienstkonto {USER}: beim Dienstkonto "
+                      "eine andere E-Mail-Adresse eintragen und beim eigenen DocuWare-Benutzer diese.")
     raise DWError(f"Kein DocuWare-Benutzer mit der E-Mail-Adresse {email}.")
 
 
