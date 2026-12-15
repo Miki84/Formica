@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.10.3
+- DocuWare: Der Dienst prüft das Zertifikat des DocuWare-Servers jetzt mit einer aktuellen Liste der Zertifizierungsstellen, ergänzt um die Kette des in Formica hochgeladenen Firmenzertifikats und die eigene CA aus den DocuWare-Einstellungen. Behebt „unable to get local issuer certificate“, wenn der DocuWare-Server sein Zwischenzertifikat nicht mitschickt oder die Stammstelle neu ist (z. B. SwissSign 2022).
+
 ## 0.10.2
 - DocuWare: Ein Chat-Benutzer wird nie dem Dienstkonto zugeordnet, auch wenn das Dienstkonto in DocuWare dieselbe E-Mail-Adresse trägt (sonst bekäme er dessen Rechte bzw. die Anmeldung scheiterte mit „Invalid user credentials“). Haben mehrere DocuWare-Benutzer dieselbe E-Mail-Adresse, bricht Formica mit einer klaren Meldung ab, statt den ersten Treffer zu nehmen.
 

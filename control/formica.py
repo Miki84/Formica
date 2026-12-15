@@ -840,6 +840,21 @@ def ca_bundle_text(cfg: dict) -> str:
     return SYSTEM_CA.read_text() + "\n# Kette des eigenen Zertifikats (Formica)\n" + "\n".join(pems[1:]) + "\n"
 
 
+def trust_bundle(extra: str = "") -> str:
+    """CA list for Formica's own services that call company servers (DocuWare): today's public CAs (the
+    Python images trust an older list, without e.g. SwissSign 2022), the CA certificates of the uploaded
+    company certificate (its intermediates help when a server sends an incomplete chain) and own CAs."""
+    parts = [SYSTEM_CA.read_text()] if SYSTEM_CA.exists() else []
+    if (CERT_DIR / "cert.pem").exists():
+        pems = re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",
+                          (CERT_DIR / "cert.pem").read_text(errors="replace"), re.S)
+        if len(pems) > 1:
+            parts.append("# Kette des eigenen Zertifikats (Formica)\n" + "\n".join(pems[1:]))
+    if (extra or "").strip():
+        parts.append("# Eigene Zertifizierungsstellen (Formica)\n" + extra.strip())
+    return "\n".join(parts) + "\n" if parts else ""
+
+
 def cert_info() -> dict | None:
     """Names, expiry and issuer of the uploaded certificate (openssl), or None."""
     crt = CERT_DIR / "cert.pem"
@@ -1703,7 +1718,8 @@ def render_compose(cfg: dict) -> dict:
         dw = solution_conf(cfg, "docuware")["settings"]
         dw_dir = STACK / "docuware"
         dw_dir.mkdir(parents=True, exist_ok=True)
-        (dw_dir / "ca.pem").write_text((dw.get("ca_pem") or "").strip() + "\n")
+        dw_ca = trust_bundle(dw.get("ca_pem") or "")
+        (dw_dir / "ca.pem").write_text(dw_ca or "\n")
         services["docuware"] = {
             "image": IMAGES["docuware"], "restart": "unless-stopped", "networks": ["formica"],
             "command": ["python3", "-u", "/app/server.py"],
@@ -1712,7 +1728,7 @@ def render_compose(cfg: dict) -> dict:
                             "DW_USER": dw.get("user", ""), "DW_PASS": dw.get("password", ""),
                             "DW_MATCH": dw.get("match") or "email", "DW_KEY": s["docuware_key"],
                             "DW_JWT_SECRET": s["hermes_jwt"],
-                            **({"DW_CA": "/ca.pem"} if (dw.get("ca_pem") or "").strip() else {}),
+                            **({"DW_CA": "/ca.pem"} if dw_ca else {}),
                             **({"DW_INSECURE": "1"} if dw.get("insecure") else {})}}
     if "m365" in active:
         a = m365_app(cfg)
