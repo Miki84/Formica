@@ -1,5 +1,12 @@
 # Änderungen
 
+## 0.11.7
+- **Start-Skill „DocuWare-Auswertung“**: Summen und Anzahlen aus DocuWare, gruppiert nach einem Indexfeld, für jede Abteilung und Gesellschaft. Beispiele sind Kosten pro Kostenstelle, Projekt, Lieferant oder Gesellschaft.
+  - Das Modell klärt Zeitraum, Datumsfeld, netto oder brutto und Belegart, sucht Archiv und Felder selbst und rechnet mit docuware_auswertung.
+  - Das Ergebnis ist eine Tabelle mit der Grundlage der Auswertung, den größten Belegen als Links zum Nachprüfen und den Auffälligkeiten, auf Wunsch auch als Excel-Datei.
+  - Wiederkehrende Auswertungen schlägt das Modell als Prompt-Vorlage vor.
+  - Der Skill wird beim nächsten „Übernehmen“ in Open WebUI angelegt.
+
 ## 0.11.6
 - docuware_auswertung: Mit `top` (höchstens 10) liefert die Auswertung pro Gruppe zusätzlich die größten Belege mit Betrag, Titel, Datum und Link. So lassen sich auffällige Summen sofort nachprüfen.
 
