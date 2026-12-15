@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.11.3
+- „Verbindung prüfen“ (DocuWare) zeigt bei Zertifikatsfehlern Folgendes: welches Zertifikat der Server zeigt und wer es ausgestellt hat, welchen eigenen Zertifizierungsstellen Open WebUI vertraut und welche davon fehlt.
+
 ## 0.11.2
 - Behoben: Mit der DocuWare-App-Registrierung spricht Open WebUI selbst mit DocuWare. Das Zertifikat auf der DocuWare-Karte galt aber nur für den DocuWare-Dienst von Formica, daher scheiterte die Einrichtung mit „unable to get local issuer certificate“. Open WebUI vertraut ihm jetzt ebenfalls.
 

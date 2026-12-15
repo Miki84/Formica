@@ -2433,11 +2433,57 @@ def call(u, data=None):
             return r.status, r.read().decode(errors="replace")
     except urllib.error.HTTPError as e:
         return e.code, e.read().decode(errors="replace")
-def why(e):
+def decode(pem):
+    import tempfile
+    f = tempfile.NamedTemporaryFile("w", suffix=".pem", delete=False)
+    f.write(pem); f.close()
+    try:
+        d = ssl._ssl._test_decode_cert(f.name)
+    finally:
+        os.unlink(f.name)
+    cn = lambda x: ", ".join(v for rdn in x for k, v in rdn if k == "commonName") or "?"
+    return cn(d["subject"]), cn(d["issuer"]), d.get("notAfter", "")
+def own_cas():
+    if not os.path.exists(ca):
+        return None
+    import re
+    txt = open(ca, errors="replace").read()
+    i = min([x for x in (txt.find("# Kette des eigenen"), txt.find("# Eigene Zertifizierungsstellen")) if x >= 0] or [len(txt)])
+    out = []
+    for pem in re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", txt[i:], re.S):
+        try:
+            out.append(decode(pem + "\n"))
+        except Exception as e:
+            out.append(("nicht lesbar: " + str(e)[:60], "", ""))
+    return out
+def diag(u):
+    import socket
+    h = urllib.parse.urlparse(u)
+    host, port = h.hostname, h.port or 443
+    c = ssl.create_default_context(); c.check_hostname = False; c.verify_mode = ssl.CERT_NONE
+    try:
+        with socket.create_connection((host, port), timeout=10) as so, c.wrap_socket(so, server_hostname=host) as t:
+            sub, iss, exp = decode(ssl.DER_cert_to_PEM_cert(t.getpeercert(True)))
+        srv = f"{host} zeigt ein Zertifikat für „{sub}“, ausgestellt von „{iss}“ (gültig bis {exp})."
+    except Exception as e:
+        srv, iss = f"Zertifikat von {host} nicht lesbar ({e}).", ""
+    cas = own_cas()
+    if cas is None:
+        return srv + " Open WebUI hat KEINE eigene Zertifikatsliste: Zertifikate unter Einstellungen > Interne Zertifizierungsstellen eintragen, speichern und übernehmen."
+    if not cas:
+        return srv + " In der Liste von Open WebUI steht keine eigene Zertifizierungsstelle: Stamm- und Zwischenzertifikat eintragen, speichern und übernehmen."
+    names = "; ".join(f"„{s}“ (von „{i}“, bis {x})" if i else s for s, i, x in cas)
+    hint = ""
+    if iss and iss not in [s for s, _, _ in cas]:
+        hint = f" Es fehlt „{iss}“: genau dieses Zertifikat zusätzlich eintragen."
+    elif iss:
+        hint = (" Der Aussteller ist eingetragen; dann fehlt dessen Stammzertifikat oder es ist ein anderes Zertifikat gleichen Namens"
+                " (z. B. eine erneuerte CA): das aktuelle Zertifikat von der CA exportieren.")
+    return srv + " Open WebUI vertraut zusätzlich: " + names + "." + hint
+def why(e, u=""):
     r = getattr(e, "reason", e)
     if isinstance(r, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(r):
-        return ("Open WebUI vertraut dem Zertifikat nicht (" + str(getattr(r, "verify_message", "") or r)[:120]
-                + "). Stamm- und Zwischenzertifikat unter Einstellungen > Interne Zertifizierungsstellen eintragen und übernehmen.")
+        return "Zertifikat nicht vertraut (" + str(getattr(r, "verify_message", "") or r)[:80] + "). " + (diag(u) if u else "")
     return str(r)[:200]
 def main():
     try:
@@ -2448,7 +2494,7 @@ def main():
     try:
         code, body = call(a["url"] + "/Home/IdentityServiceInfo")
     except Exception as e:
-        return add("Open WebUI erreicht DocuWare", False, why(e))
+        return add("Open WebUI erreicht DocuWare", False, why(e, a["url"]))
     if code != 200:
         return add("Open WebUI erreicht DocuWare", False, f"Antwort {code} von {a['url']}/Home/IdentityServiceInfo; Adresse prüfen (…/DocuWare/Platform)")
     ids = (json.loads(body).get("IdentityServiceUrl") or "").rstrip("/")
@@ -2459,7 +2505,7 @@ def main():
         code, body = call(ids + "/.well-known/openid-configuration")
         tok = json.loads(body)["token_endpoint"] if code == 200 else ""
     except Exception as e:
-        return add("Identity Service erreichbar", False, f"{ids}: {why(e)}")
+        return add("Identity Service erreichbar", False, f"{ids}: {why(e, ids)}")
     if not tok:
         return add("Identity Service erreichbar", False, f"{ids}: Antwort {code}")
     add("Identity Service erreichbar", True, ids)
@@ -2468,7 +2514,7 @@ def main():
     try:
         code, body = call(tok, data)
     except Exception as e:
-        return add("Client-ID und Secret", False, why(e))
+        return add("Client-ID und Secret", False, why(e, tok))
     try:
         err = json.loads(body).get("error", "")
     except ValueError:
