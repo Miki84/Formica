@@ -1,5 +1,13 @@
 # Änderungen
 
+## 0.11.5
+- DocuWare: Ein Chat sprengt den Kontext des Modells nicht mehr, auch wenn das Modell statt der Auswertung viele Suchen hintereinander startet.
+  - Jede Suche liefert höchstens etwa 3.000 Tokens, standardmäßig 10 und höchstens 25 Treffer, kompakt formatiert.
+  - Ein Dokument liefert standardmäßig 8.000 Zeichen Text.
+  - Nach etwa 60.000 Zeichen Such- und Dokumentergebnissen innerhalb von 10 Minuten lehnt der Dienst weitere Suchen für diesen Benutzer ab und verweist auf docuware_auswertung.
+- docuware_auswertung versteht jetzt Archiv- und Feldnamen so, wie sie in DocuWare angezeigt werden (z. B. „Rechnungen“, „Kostenstelle“), nicht nur die internen Namen. Ein unbekanntes Feld meldet sie mit der Liste der vorhandenen Felder.
+- In der Beschreibung der Suche steht ausdrücklich, dass sie nicht für Summen und Übersichten gedacht ist.
+
 ## 0.11.4
 - DocuWare: neues Werkzeug **docuware_auswertung**. Es zählt und summiert direkt in DocuWare, gruppiert nach einem Feld (z. B. Kosten pro Kostenstelle in einem Zeitraum, Rechnungen pro Lieferant), und gibt nur das Ergebnis an den Chat. Bisher holte das Modell dafür alle Treffer mit allen Indexfeldern und sprengte damit den Kontext („request exceeds the context window“). Ausgewertet werden höchstens 20.000 Dokumente pro Anfrage.
 - DocuWare-Suche: Die Ergebnisse sind auf eine Größe begrenzt, die in den Chat passt, und nennen die Gesamtzahl der Treffer. Mit `nur_felder` lassen sich die zurückgegebenen Indexfelder einschränken.

@@ -52,7 +52,7 @@ CLIENT_ID = "docuware.platform.net.client"
 AUTH = ENV("DW_AUTH") or "trusted"
 SCOPE = ENV("DW_SCOPE") or "docuware.platform dwprofile openid offline_access"
 BEARER = "\x00bearer:"  # dw_user value that carries the user's own token (oauth)
-VERSION = "1.2"
+VERSION = "1.3"
 
 if ENV("DW_INSECURE") == "1":
     CTX = ssl._create_unverified_context()  # noqa: S323 - explicit test switch
@@ -67,7 +67,9 @@ _tokens: dict = {}      # DocuWare user -> (expires, token)
 _users = (0.0, [])      # (time, users of the organization)
 
 
-MAX_RESULT = 24000   # characters of one search result for the chat (a few thousand tokens)
+MAX_RESULT = 10000   # characters of one search result for the chat (about 3000 tokens)
+BUDGET = 60000       # characters of search/document results per user within BUDGET_TIME
+BUDGET_TIME = 600
 PAGE = 500           # documents per query page in evaluations
 MAX_DOCS = 20000     # documents per evaluation at most
 
@@ -282,12 +284,33 @@ def cabinets(dw_user: str) -> list[dict]:
             if not c.get("IsBasket")]
 
 
+def cabinet_id(dw_user: str, x: str) -> str:
+    """The model often passes the archive's name: Id or name (any case) -> Id."""
+    x = (x or "").strip()
+    for c in cabinets(dw_user):
+        if x in (c["id"], c["name"]) or x.lower() == (c["name"] or "").lower():
+            return c["id"]
+    return x
+
+
+def field_names(dw_user: str, fc: str) -> dict:
+    """DB name or display name (lower case) -> DB name."""
+    data = api(dw_user, f"/FileCabinets/{urllib.parse.quote(fc)}")
+    out = {}
+    for f in data.get("Fields") or []:
+        db = f.get("DBFieldName")
+        for k in (db, f.get("DisplayName")):
+            if k and db:
+                out.setdefault(k.lower(), db)
+    return out
+
+
 def t_cabinets(dw_user: str, args: dict):
     return {"archive": cabinets(dw_user)}
 
 
 def t_fields(dw_user: str, args: dict):
-    fc = args["archiv_id"]
+    fc = cabinet_id(dw_user, args["archiv_id"])
     data = api(dw_user, f"/FileCabinets/{urllib.parse.quote(fc)}")
     return {"felder": [{"name": f.get("DBFieldName"), "bezeichnung": f.get("DisplayName"), "typ": f.get("DWFieldType")}
                        for f in data.get("Fields") or [] if f.get("Scope") != "System" and not f.get("SystemField")]}
@@ -296,7 +319,7 @@ def t_fields(dw_user: str, args: dict):
 def t_search(dw_user: str, args: dict):
     text = (args.get("suchtext") or "").strip()
     filt = args.get("felder") or {}
-    limit = max(1, min(int(args.get("anzahl") or 10), 50))
+    limit = max(1, min(int(args.get("anzahl") or 10), 25))
     cond = []
     if text:
         cond.append({"DBName": "DocuWareFulltext", "Value": [text]})
@@ -344,6 +367,20 @@ def t_search(dw_user: str, args: dict):
     return out
 
 
+_used: dict = {}
+
+
+def used(who: str, add: int = 0) -> int:
+    """Characters of results a user got within BUDGET_TIME (protects the model's context)."""
+    now = time.time()
+    with LOCK:
+        lst = [(t, n) for t, n in _used.get(who, []) if now - t < BUDGET_TIME]
+        if add:
+            lst.append((now, add))
+        _used[who] = lst
+        return sum(n for _, n in lst)
+
+
 def number(v):
     """Amount from DocuWare: number, or text like 1.234,56 / 1234.56 / 1 234,56 €."""
     if isinstance(v, bool) or v is None:
@@ -376,20 +413,26 @@ def raw_fields(doc: dict) -> dict:
 
 def t_report(dw_user: str, args: dict):
     """Counts and sums in DocuWare itself, page by page: only the totals go back to the chat."""
-    fc = args["archiv_id"]
-    group = (args.get("gruppieren_nach") or "").strip()
-    sumf = (args.get("summe_feld") or "").strip()
+    fc = cabinet_id(dw_user, args["archiv_id"])
+    names = field_names(dw_user, fc)
+    db = lambda n: names.get((n or "").strip().lower(), (n or "").strip())
+    group = db(args.get("gruppieren_nach"))
+    sumf = db(args.get("summe_feld"))
+    for n in (args.get("gruppieren_nach"), args.get("summe_feld"), args.get("datum_feld")):
+        if n and n.strip().lower() not in names and n.strip().upper() not in ("DWSTOREDATETIME",):
+            raise DWError(f"Feld „{n}“ gibt es im Archiv nicht. Vorhanden: "
+                          + ", ".join(sorted({v for v in names.values()}))[:1500])
     base = []
     if (args.get("suchtext") or "").strip():
         base.append({"DBName": "DocuWareFulltext", "Value": [args["suchtext"].strip()]})
     lists = {}
     for k, v in (args.get("felder") or {}).items():
         if isinstance(v, list):
-            lists[k] = [str(x) for x in v if str(x).strip()]
+            lists[db(k)] = [str(x) for x in v if str(x).strip()]
         else:
-            base.append({"DBName": k, "Value": [str(v)]})
+            base.append({"DBName": db(k), "Value": [str(v)]})
     if args.get("von") or args.get("bis"):
-        base.append({"DBName": args.get("datum_feld") or "DWSTOREDATETIME",
+        base.append({"DBName": db(args.get("datum_feld")) or "DWSTOREDATETIME",
                      "Value": [args.get("von") or "", args.get("bis") or ""]})
     if not base and not lists:
         raise DWError("Bitte Feldwerte, einen Zeitraum (datum_feld mit von/bis) oder einen Suchtext angeben.")
@@ -455,8 +498,8 @@ def t_report(dw_user: str, args: dict):
 
 
 def t_document(dw_user: str, args: dict):
-    fc, did = args["archiv_id"], args["dokument_id"]
-    maxc = max(1000, min(int(args.get("max_zeichen") or 20000), 100000))
+    fc, did = cabinet_id(dw_user, args["archiv_id"]), args["dokument_id"]
+    maxc = max(1000, min(int(args.get("max_zeichen") or 8000), 40000))
     doc = api(dw_user, f"/FileCabinets/{urllib.parse.quote(fc)}/Documents/{urllib.parse.quote(str(did))}")
     out = {"titel": doc.get("Title") or "", "felder": fields_of(doc), "seiten": doc.get("TotalPages"),
            "link": open_link(fc, did), "text": ""}
@@ -483,8 +526,9 @@ TOOLS = {
     "docuware_felder": (t_fields, "Zeigt die Indexfelder eines Archivs (Name, Bezeichnung, Typ), um gezielt nach "
                         "Feldwerten zu suchen.",
                         {"type": "object", "properties": {"archiv_id": {"type": "string"}}, "required": ["archiv_id"]}),
-    "docuware_suche": (t_search, "Sucht Dokumente in DocuWare per Volltext und/oder Indexfeldern (z. B. Lieferant, "
-                       "Rechnungsnummer), neueste zuerst. Ohne archiv_id in allen Archiven. Liefert Archiv, "
+    "docuware_suche": (t_search, "Sucht einzelne Dokumente in DocuWare per Volltext und/oder Indexfeldern (z. B. "
+                       "Lieferant, Rechnungsnummer), neueste zuerst. NICHT für Summen, Anzahlen, Kosten oder "
+                       "Übersichten über viele Dokumente: dafür docuware_auswertung. Ohne archiv_id in allen Archiven. Liefert Archiv, "
                        "Dokument-ID, Titel, Indexwerte und einen Link zum Öffnen in DocuWare.",
                        {"type": "object", "properties": {
                            "suchtext": {"type": "string", "description": "Volltextsuche, z. B. Firmenname oder Nummer"},
@@ -645,9 +689,21 @@ class Handler(BaseHTTPRequestHandler):
                 else:
                     user = self.user()
                     dw_user = dw_user_for(user)
+                who = hashlib.sha256(dw_user.encode()).hexdigest()[:16]
+                if name in ("docuware_suche", "docuware_dokument") and used(who) > BUDGET:
+                    log(f"{name} für {user.get('email')}: Ergebnismenge begrenzt")
+                    return ok({"content": [{"type": "text", "text": (
+                        "Nicht ausgeführt: In den letzten Minuten wurden schon sehr viele Suchergebnisse geladen, "
+                        "weitere passen nicht mehr in den Chat. Für Summen, Anzahlen oder Übersichten "
+                        "docuware_auswertung verwenden (ein Aufruf, rechnet in DocuWare). Sonst mit dem "
+                        "vorhandenen Ergebnis antworten oder den Benutzer bitten, die Frage einzugrenzen.")}],
+                        "isError": True})
                 result = TOOLS[name][0](dw_user, args)
+                text = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+                if name in ("docuware_suche", "docuware_dokument"):
+                    used(who, len(text))
                 log(f"{name} für {user.get('email')}" + ("" if AUTH == "oauth" else f" als {dw_user}"))
-                return ok({"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=1)}]})
+                return ok({"content": [{"type": "text", "text": text}]})
             except (DWError, PermissionError, KeyError, ValueError) as e:
                 log(f"{name}: {e}")
                 return ok({"content": [{"type": "text", "text": f"Fehler: {e}"}], "isError": True})
