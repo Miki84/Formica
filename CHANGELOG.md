@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.11.2
+- Behoben: Mit der DocuWare-App-Registrierung spricht Open WebUI selbst mit DocuWare. Das Zertifikat auf der DocuWare-Karte galt aber nur für den DocuWare-Dienst von Formica, daher scheiterte die Einrichtung mit „unable to get local issuer certificate“. Open WebUI vertraut ihm jetzt ebenfalls.
+
 ## 0.11.1
 - DocuWare-Karte: **„Verbindung prüfen“** zeigt Schritt für Schritt, ob die Anmeldung in Open WebUI eingerichtet ist, ob der DocuWare-Dienst läuft, ob Open WebUI DocuWare und den Identity Service erreicht (mit denselben Zertifikaten wie Open WebUI) und ob DocuWare Client-ID und Secret annimmt. Bei Fehlern steht dabei, was zu tun ist.
 

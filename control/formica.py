@@ -861,6 +861,11 @@ def ca_bundle_text(cfg: dict) -> str:
     calls its own https address (sign-in of MCP tools); its image trusts an older CA list, in which newer
     roots (e.g. SwissSign 2022) are missing. '' when not needed."""
     internal = cfg["general"].get("internal_ca") or ""
+    dw = solution_conf(cfg, "docuware")
+    if dw.get("enabled") and (dw["settings"].get("ca_pem") or "").strip():
+        # with the app registration Open WebUI itself talks to DocuWare: the certificate given on the
+        # DocuWare card counts for it too
+        internal = internal + "\n" + dw["settings"]["ca_pem"]
     chain = False
     if cfg["general"]["access"] == "cert" and (CERT_DIR / "cert.pem").exists():
         chain = len(re.findall(r"-----BEGIN CERTIFICATE-----", (CERT_DIR / "cert.pem").read_text(errors="replace"))) > 1
