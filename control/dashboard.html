@@ -1151,7 +1151,9 @@ async function loadSolutions() {
       <div class="opts"><span class="small muted">Zertifikat</span>
         <textarea data-dw="ca_pem" rows="2" style="min-width:330px;font-family:monospace;font-size:11px" placeholder="Stammzertifikat der internen CA (PEM), falls DocuWare ein internes Zertifikat hat">${esc(st.ca_pem || "")}</textarea>
         <label class="small"><input type="checkbox" data-dw="insecure"${st.insecure ? " checked" : ""}> nicht prüfen (nur Test)</label>
-        <button class="btn small" onclick="solDocuware()">Speichern</button></div>
+        <button class="btn small" onclick="solDocuware()">Speichern</button>
+        <button class="btn small" onclick="dwCheck()">Verbindung prüfen</button></div>
+      <div id="dw-check"></div>
       <p class="hint" style="margin-top:6px">Die Benutzer finden DocuWare im Chat über das Werkzeug-Symbol: Archive durchsuchen (Volltext und Indexfelder), Indexwerte und erkannten Text (OCR) eines Dokuments lesen, Link zum Öffnen in DocuWare. Nur lesen.${x.dw_error ? `<br><span style="color:var(--bad)">Einrichtung: ${esc(x.dw_error)}</span>` : ""}</p>
       <p class="hint dw-trusted"${dwOauth ? ' style="display:none"' : ""}>
       Jede Anfrage läuft als der Benutzer, der fragt: Formica meldet sich mit dem vertrauenswürdigen Anwendungsbenutzer im Namen dieses Benutzers an (DocuWare im eigenen Haus ab 7.10), DocuWares Rechte gelten unverändert. Zuordnung über die E-Mail-Adresse aus Open WebUI (bei Entra-Anmeldung dieselbe wie in DocuWare); wer in DocuWare fehlt, bekommt einen Hinweis statt Daten.<br>
@@ -1431,6 +1433,16 @@ async function checkImages(force) {
 }
 
 // ---------- Aufräumen ----------
+async function dwCheck() {
+  const box = document.getElementById("dw-check");
+  box.innerHTML = '<p class="hint">Prüfe …</p>';
+  try {
+    const r = await api("/api/docuware-check", {});
+    box.innerHTML = '<ul class="small" style="margin:6px 0 0 0;padding-left:0;list-style:none">' + (r.checks || []).map(c =>
+      `<li style="margin:3px 0"><span style="color:var(${c.ok ? "--good" : "--bad"})">${c.ok ? "✔" : "✘"}</span> <b>${esc(c.name)}</b>${c.detail ? ": " + esc(c.detail) : ""}</li>`).join("") + "</ul>";
+  } catch (e) { box.innerHTML = `<p class="hint" style="color:var(--bad)">${esc(String(e.message || e))}</p>`; }
+}
+
 async function loadCleanup() {
   const c = await api("/api/cleanup"), d = c.disk || {};
   let h = "";

@@ -2413,6 +2413,104 @@ def docuware_sync(log) -> bool:
     return True
 
 
+DW_PROBE = r"""
+import json, os, ssl, sys, urllib.error, urllib.parse, urllib.request
+a = json.load(sys.stdin)
+ca = "/etc/formica/ca-bundle.pem"
+ctx = ssl.create_default_context(cafile=ca if os.path.exists(ca) else None)
+res = []
+def add(name, ok, detail=""):
+    res.append({"name": name, "ok": ok, "detail": detail})
+def call(u, data=None):
+    req = urllib.request.Request(u, data=data, headers={"Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10, context=ctx if u.startswith("https") else None) as r:
+            return r.status, r.read().decode(errors="replace")
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode(errors="replace")
+def why(e):
+    r = getattr(e, "reason", e)
+    if isinstance(r, ssl.SSLCertVerificationError) or "CERTIFICATE_VERIFY_FAILED" in str(r):
+        return ("Open WebUI vertraut dem Zertifikat nicht (" + str(getattr(r, "verify_message", "") or r)[:120]
+                + "). Stamm- und Zwischenzertifikat unter Einstellungen > Interne Zertifizierungsstellen eintragen und übernehmen.")
+    return str(r)[:200]
+def main():
+    try:
+        code, _ = call("http://docuware:8000/health")
+        add("DocuWare-Dienst von Formica läuft", code == 200, "" if code == 200 else f"Antwort {code}")
+    except Exception as e:
+        add("DocuWare-Dienst von Formica läuft", False, why(e) + " (Logs > docuware)")
+    try:
+        code, body = call(a["url"] + "/Home/IdentityServiceInfo")
+    except Exception as e:
+        return add("Open WebUI erreicht DocuWare", False, why(e))
+    if code != 200:
+        return add("Open WebUI erreicht DocuWare", False, f"Antwort {code} von {a['url']}/Home/IdentityServiceInfo; Adresse prüfen (…/DocuWare/Platform)")
+    ids = (json.loads(body).get("IdentityServiceUrl") or "").rstrip("/")
+    add("Open WebUI erreicht DocuWare", True, a["url"])
+    if not a.get("oauth"):
+        return
+    try:
+        code, body = call(ids + "/.well-known/openid-configuration")
+        tok = json.loads(body)["token_endpoint"] if code == 200 else ""
+    except Exception as e:
+        return add("Identity Service erreichbar", False, f"{ids}: {why(e)}")
+    if not tok:
+        return add("Identity Service erreichbar", False, f"{ids}: Antwort {code}")
+    add("Identity Service erreichbar", True, ids)
+    data = urllib.parse.urlencode({"grant_type": "client_credentials", "client_id": a["client_id"],
+                                   "client_secret": a["client_secret"]}).encode()
+    try:
+        code, body = call(tok, data)
+    except Exception as e:
+        return add("Client-ID und Secret", False, why(e))
+    try:
+        err = json.loads(body).get("error", "")
+    except ValueError:
+        err = body[:100]
+    if code == 200 or err in ("unauthorized_client", "invalid_scope", "unsupported_grant_type"):
+        add("Client-ID und Secret", True, "von DocuWare angenommen")
+    elif err == "invalid_client":
+        add("Client-ID und Secret", False, "DocuWare kennt die Client-ID nicht oder das Secret ist falsch (Secret neu erzeugen und eintragen)")
+    else:
+        add("Client-ID und Secret", False, f"Antwort {code}: {err}")
+main()
+print(json.dumps(res))
+"""
+
+
+def docuware_check() -> dict:
+    """Checks the way Open WebUI goes to DocuWare, from inside the Open WebUI container (same CA bundle)."""
+    cfg = load_config()
+    sol = solution_conf(cfg, "docuware")
+    dw = sol["settings"]
+    oauth = dw.get("auth", "oauth") == "oauth"
+    checks = []
+    if not sol.get("enabled"):
+        return {"checks": [{"name": "DocuWare eingeschaltet", "ok": False, "detail": "Lösung einschalten und übernehmen"}]}
+    if oauth:
+        st = docuware_state()
+        if st.get("key") == docuware_key(cfg):
+            checks.append({"name": "Anmeldung in Open WebUI eingerichtet", "ok": True, "detail": f"am {st.get('time', '?')}"})
+        else:
+            checks.append({"name": "Anmeldung in Open WebUI eingerichtet", "ok": False,
+                           "detail": st.get("error") or "noch nicht: auf „Übernehmen“ klicken. Bis dahin fehlt DocuWare im Chat."})
+    payload = json.dumps({"url": re.sub(r"(?i)(/docuware/platform).*$", r"\1", (dw.get("url") or "").rstrip("/")), "oauth": oauth,
+                          "client_id": dw.get("client_id", ""), "client_secret": dw.get("client_secret", "")})
+    try:
+        p = subprocess.run(compose_cmd("exec", "-T", "open-webui", "python3", "-c", DW_PROBE), input=payload,
+                           capture_output=True, text=True, timeout=60)
+        if p.returncode != 0:
+            raise RuntimeError((p.stderr or p.stdout).strip()[-300:] or "Open WebUI läuft nicht")
+        checks += json.loads(p.stdout.strip().splitlines()[-1])
+    except Exception as e:  # noqa: BLE001
+        checks.append({"name": "Prüfung in Open WebUI", "ok": False, "detail": str(e)[:300]})
+    if oauth and all(c["ok"] for c in checks):
+        checks.append({"name": "Benutzer", "ok": True,
+                       "detail": "Jeder verbindet sich im Chat einmal: Werkzeug-Symbol > DocuWare > verbinden. Vorher kennt das Modell die DocuWare-Werkzeuge nicht."})
+    return {"checks": checks}
+
+
 def m365_sync(log) -> bool:
     """Once per app/address: Open WebUI registers itself at the M365 server (dynamic client registration,
     what "Register Client" in its admin page does); Formica keeps the result and hands it to Open WebUI
@@ -4256,6 +4354,8 @@ class Handler(BaseHTTPRequestHandler):
             if code == 0:
                 code, out = rclone(cfg["backup"], "lsf", rclone_path(cfg["backup"]), timeout=120)
             return self._json(200, {"ok": code == 0, "output": out.strip()[-600:]})
+        if path == "/api/docuware-check":
+            return self._json(200, docuware_check())
         if path == "/api/owui-groups-cleanup":
             if not JOB.start("Open-WebUI-Gruppen aufräumen", [oauth_id_groups_cleanup]):
                 return self._json(409, {"error": "Es läuft bereits ein Vorgang."})

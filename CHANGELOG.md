@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.11.1
+- DocuWare-Karte: **„Verbindung prüfen“** zeigt Schritt für Schritt, ob die Anmeldung in Open WebUI eingerichtet ist, ob der DocuWare-Dienst läuft, ob Open WebUI DocuWare und den Identity Service erreicht (mit denselben Zertifikaten wie Open WebUI) und ob DocuWare Client-ID und Secret annimmt. Bei Fehlern steht dabei, was zu tun ist.
+
 ## 0.11.0
 - **DocuWare mit App-Registrierung** (neu, empfohlen; DocuWare 7.11+): Jeder Benutzer meldet sich im Chat einmal selbst bei DocuWare an (Werkzeug-Symbol → DocuWare), auch per Windows/Entra, wenn DocuWare so eingerichtet ist. Kein Dienstkonto mit Sonderrechten mehr, DocuWares Rechte gelten unmittelbar. In DocuWare eine App vom Typ Webanwendung anlegen (Umleitungs-URL steht auf der Karte), Client-ID und Secret in Formica eintragen. Formica richtet die Anmeldung in Open WebUI ein (OAuth mit fester App, Erkennung des Identity Service über den DocuWare-Dienst). Bestehende Einrichtungen mit Dienstkonto bleiben, bis man umstellt.
 - **Interne Zertifizierungsstellen** (Einstellungen → Zugriff und Zertifikat): Stamm- und Zwischenzertifikate der eigenen CA, als Text oder als Datei (.cer/.crt/.pem, Base64 oder DER). Open WebUI und die Dienste von Formica vertrauen ihnen zusätzlich; Formica prüft beim Speichern, ob sie lesbar sind. Ändert sich die Liste, startet Open WebUI beim „Übernehmen“ neu.
