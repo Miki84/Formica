@@ -50,9 +50,12 @@ JWT_SECRET = ENV("DW_JWT_SECRET") or ""
 PORT = int(ENV("DW_PORT") or 8000)
 CLIENT_ID = "docuware.platform.net.client"
 AUTH = ENV("DW_AUTH") or "trusted"
+FILES = ENV("DW_FILES") or ""            # volume of "Dateien erzeugen": downloads for the chat
+FILES_URL = (ENV("DW_FILES_URL") or "").rstrip("/")
+MAX_FILE = 30 * 1024 * 1024
 SCOPE = ENV("DW_SCOPE") or "docuware.platform dwprofile openid offline_access"
 BEARER = "\x00bearer:"  # dw_user value that carries the user's own token (oauth)
-VERSION = "1.4"
+VERSION = "1.5"
 
 if ENV("DW_INSECURE") == "1":
     CTX = ssl._create_unverified_context()  # noqa: S323 - explicit test switch
@@ -530,6 +533,34 @@ def t_document(dw_user: str, args: dict):
     return out
 
 
+def t_file(dw_user: str, args: dict):
+    """The document as PDF behind a download link (and for mail drafts: formica-anhang-hinzufuegen)."""
+    if not FILES or not FILES_URL:
+        raise DWError("Dateien können nicht bereitgestellt werden: in Formica die Lösung „Dateien erzeugen“ "
+                      "einschalten. Bis dahin den Link zum Öffnen in DocuWare verwenden.")
+    import secrets
+    fc, did = cabinet_id(dw_user, args["archiv_id"]), str(args["dokument_id"])
+    doc = api(dw_user, f"/FileCabinets/{urllib.parse.quote(fc)}/Documents/{urllib.parse.quote(did)}")
+    data, ctype = api(dw_user, f"/FileCabinets/{urllib.parse.quote(fc)}/Documents/{urllib.parse.quote(did)}"
+                      "/FileDownload?targetFileType=PDF&keepAnnotations=true", accept="application/pdf, */*", raw=True)
+    if len(data) > MAX_FILE:
+        raise DWError(f"Dokument zu groß ({len(data) // 1048576} MB, höchstens {MAX_FILE // 1048576} MB): "
+                      "in DocuWare öffnen: " + open_link(fc, did))
+    ext = "pdf" if "pdf" in (ctype or "").lower() or data[:5] == b"%PDF-" else "zip" if data[:2] == b"PK" else "bin"
+    base = (args.get("dateiname") or doc.get("Title") or f"Dokument {did}").strip()
+    base = re.sub(r"\.(pdf|zip|bin)$", "", re.sub(r"[^\w\-. äöüÄÖÜß]", "_", base), flags=re.I)[:80].strip(" .") or "Dokument"
+    name = f"{base}.{ext}"
+    token = secrets.token_urlsafe(18)
+    d = os.path.join(FILES, token)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, name), "wb") as f:
+        f.write(data)
+    url = f"{FILES_URL}/{token}/{name}".replace(" ", "%20")
+    return {"dateiname": name, "groesse_kb": len(data) // 1024, "download_url": url, "markdown": f"[{name}]({url})",
+            "hinweis": "Link als Markdown-Link weitergeben. An einen Outlook-Entwurf anhängen: "
+                       "formica-anhang-hinzufuegen mit der Entwurfs-ID und diesem download_url."}
+
+
 TOOLS = {
     "docuware_archive": (t_cabinets, "Listet die DocuWare-Archive (File Cabinets), auf die der Benutzer zugreifen darf.",
                          {"type": "object", "properties": {}}),
@@ -571,6 +602,13 @@ TOOLS = {
                                         "Gruppe mitliefern (Betrag, Titel, Datum, Link), höchstens 10. Gut zum "
                                         "Nachprüfen großer Summen."}},
                              "required": ["archiv_id"]}),
+    "docuware_datei": (t_file, "Stellt ein DocuWare-Dokument als PDF-Datei bereit (Download-Link für den Chat, "
+                       "z. B. ein Werkszeugnis). Der Link kann mit formica-anhang-hinzufuegen an einen "
+                       "Outlook-Entwurf gehängt werden.",
+                       {"type": "object", "properties": {
+                           "archiv_id": {"type": "string"}, "dokument_id": {"type": "string"},
+                           "dateiname": {"type": "string", "description": "optional: Dateiname ohne Endung"}},
+                        "required": ["archiv_id", "dokument_id"]}),
     "docuware_dokument": (t_document, "Liest ein Dokument: alle Indexwerte und den erkannten Text (OCR) des Inhalts.",
                           {"type": "object", "properties": {
                               "archiv_id": {"type": "string"}, "dokument_id": {"type": "string"},

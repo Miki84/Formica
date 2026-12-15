@@ -14,9 +14,11 @@ user is comes from Microsoft Graph (/me) with the user's own token that Open Web
 
 Environment: MG_UPSTREAM (http://m365:3000), MG_PORT (8000), MG_GRAPH (https://graph.microsoft.com/v1.0).
 """
+import base64
 import http.client
 import json
 import os
+import re
 import sys
 import time
 import urllib.error
@@ -32,6 +34,21 @@ HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authorization", 
 DRAFTS = {"create-draft-email", "create-reply-draft", "create-reply-all-draft", "create-forward-draft"}
 GUARDED = {"send-mail", "send-draft-message", "update-mail-message"} | DRAFTS
 _me_cache: dict[str, tuple[float, set]] = {}
+FILES = os.environ.get("MG_FILES", "").rstrip("/")   # "Dateien erzeugen" inside the network
+ATTACH = "formica-anhang-hinzufuegen"
+ATTACH_TOOL = {
+    "name": ATTACH,
+    "description": "Hängt eine Datei aus einem Formica-Download-Link (von „Dateien erzeugen“, z. B. Excel, oder "
+                   "von docuware_datei, z. B. ein Werkszeugnis als PDF) an einen eigenen Outlook-ENTWURF an. "
+                   "Erst den Entwurf anlegen (create-draft-email oder create-reply-draft), dann mit dessen ID "
+                   "dieses Werkzeug aufrufen, je Datei einmal. Nur Entwürfe, höchstens 25 MB.",
+    "inputSchema": {"type": "object", "properties": {
+        "message_id": {"type": "string", "description": "ID des Entwurfs"},
+        "download_url": {"type": "string", "description": "Formica-Download-Link (…/formica-files/…)"},
+        "dateiname": {"type": "string", "description": "optional: anderer Dateiname mit Endung"}},
+        "required": ["message_id", "download_url"]}}
+SMALL = 3 * 1024 * 1024
+MAX_ATTACH = 25 * 1024 * 1024
 
 
 def log(msg: str) -> None:
@@ -119,6 +136,97 @@ def check(tool: str, args: dict, auth: str) -> None:
                          "aus Outlook ab" + (": " + ", ".join(others) if others else ""))
 
 
+def graph_post(auth: str, path: str, body: dict) -> dict:
+    req = urllib.request.Request(GRAPH + path, data=json.dumps(body).encode(), method="POST",
+                                 headers={"Authorization": auth, "Content-Type": "application/json",
+                                          "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            return json.loads(r.read() or b"{}")
+    except urllib.error.HTTPError as e:
+        detail = e.read()[:300].decode("utf-8", "replace")
+        if e.code == 403:
+            detail = "keine Berechtigung (Mail.ReadWrite); in Formica neu mit Microsoft 365 verbinden"
+        raise Denied(f"Microsoft Graph {e.code}: {detail}")
+    except OSError as e:
+        raise Denied(f"Microsoft Graph nicht erreichbar: {e}")
+
+
+def attach(args: dict, auth: str) -> str:
+    """Formica file -> attachment of an own draft (small ones inline, larger through an upload session)."""
+    if not FILES:
+        raise Denied("Anhänge sind nicht eingerichtet (Formica: „Dateien erzeugen“ und Entwürfe erlauben)")
+    if not auth:
+        raise Denied("nicht angemeldet")
+    m = re.search(r"/formica-files/([\w-]{10,})/([^/?#]+)$", str(args.get("download_url") or ""))
+    if not m:
+        raise Denied("nur Download-Links von Formica (…/formica-files/…) können angehängt werden")
+    token, fname = m.group(1), urllib.parse.unquote(m.group(2))
+    if "/" in fname or fname.startswith("."):
+        raise Denied("ungültiger Dateiname")
+    mid = urllib.parse.quote(message_id(args), safe="")
+    msg = graph(auth, f"/me/messages/{mid}?$select=isDraft")
+    if not msg.get("isDraft"):
+        raise Denied("Anhänge nur an Entwürfe")
+    try:
+        with urllib.request.urlopen(f"{FILES}/{token}/{urllib.parse.quote(fname)}", timeout=60) as r:
+            data = r.read(MAX_ATTACH + 1)
+            ctype = r.headers.get("Content-Type", "application/octet-stream").split(";")[0]
+    except urllib.error.HTTPError as e:
+        raise Denied("Datei nicht gefunden oder abgelaufen" if e.code == 404 else f"Datei nicht lesbar ({e.code})")
+    except OSError as e:
+        raise Denied(f"Dateidienst nicht erreichbar: {e}")
+    if len(data) > MAX_ATTACH:
+        raise Denied("Datei größer als 25 MB")
+    name = (args.get("dateiname") or fname).strip() or fname
+    if len(data) <= SMALL:
+        graph_post(auth, f"/me/messages/{mid}/attachments", {
+            "@odata.type": "#microsoft.graph.fileAttachment", "name": name, "contentType": ctype,
+            "contentBytes": base64.b64encode(data).decode()})
+    else:
+        up = graph_post(auth, f"/me/messages/{mid}/attachments/createUploadSession",
+                        {"AttachmentItem": {"attachmentType": "file", "name": name, "size": len(data)}})
+        url, step = up.get("uploadUrl"), 320 * 1024 * 10  # multiples of 320 KiB, under 4 MB
+        if not url:
+            raise Denied("Microsoft Graph: kein Upload möglich")
+        for i in range(0, len(data), step):
+            part = data[i:i + step]
+            req = urllib.request.Request(url, data=part, method="PUT", headers={
+                "Content-Type": "application/octet-stream", "Content-Length": str(len(part)),
+                "Content-Range": f"bytes {i}-{i + len(part) - 1}/{len(data)}"})
+            try:
+                urllib.request.urlopen(req, timeout=120).read()
+            except urllib.error.HTTPError as e:
+                raise Denied(f"Upload abgebrochen ({e.code})")
+            except OSError as e:
+                raise Denied(f"Upload abgebrochen: {e}")
+    return f"„{name}“ ({max(1, len(data) // 1024)} KB) an den Entwurf angehängt. Der Benutzer prüft und sendet ihn in Outlook."
+
+
+def add_tool(payload: bytes, ctype: str) -> bytes:
+    """tools/list answer (JSON or one SSE event) with the attachment tool added."""
+    def patch(obj):
+        tools = ((obj or {}).get("result") or {}).get("tools")
+        if isinstance(tools, list) and not any(t.get("name") == ATTACH for t in tools):
+            tools.append(ATTACH_TOOL)
+        return obj
+    text = payload.decode("utf-8", "replace")
+    if "event-stream" in ctype:
+        out = []
+        for line in text.split("\n"):
+            if line.startswith("data:"):
+                try:
+                    line = "data: " + json.dumps(patch(json.loads(line[5:].strip())), ensure_ascii=False)
+                except ValueError:
+                    pass
+            out.append(line)
+        return "\n".join(out).encode()
+    try:
+        return json.dumps(patch(json.loads(text)), ensure_ascii=False).encode()
+    except ValueError:
+        return payload
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     server_version = "formica-m365guard"
@@ -136,6 +244,45 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+    def answer(self, mid, text: str, error: bool = False) -> None:
+        res = {"jsonrpc": "2.0", "id": mid, "result": {"content": [{"type": "text", "text": text}],
+                                                      **({"isError": True} if error else {})}}
+        data = json.dumps(res, ensure_ascii=False).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def listing(self, body: bytes) -> None:
+        """tools/list through the upstream, buffered, with the attachment tool added."""
+        conn = http.client.HTTPConnection(UP.hostname, UP.port or 80, timeout=120)
+        headers = {k: v for k, v in self.headers.items() if k.lower() not in HOP}
+        headers.update(Host=UP.netloc, **{"Content-Length": str(len(body))})
+        try:
+            conn.request("POST", self.path, body=body, headers=headers)
+            r = conn.getresponse()
+            payload = r.read()
+        except OSError as e:
+            data = f"Microsoft-365-Dienst nicht erreichbar: {e}".encode()
+            self.send_response(502)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return
+        finally:
+            conn.close()
+        ctype = r.getheader("Content-Type") or ""
+        if r.status == 200:
+            payload = add_tool(payload, ctype)
+        self.send_response(r.status, r.reason)
+        for k, v in r.getheaders():
+            if k.lower() not in HOP:
+                self.send_header(k, v)
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
 
     def proxy(self, body: bytes | None) -> None:
         conn = http.client.HTTPConnection(UP.hostname, UP.port or 80, timeout=600)
@@ -202,9 +349,20 @@ class Handler(BaseHTTPRequestHandler):
             msg = None
         calls = [m for m in (msg if isinstance(msg, list) else [msg])
                  if isinstance(m, dict) and m.get("method") == "tools/call"]
+        if FILES and isinstance(msg, dict) and msg.get("method") == "tools/list":
+            return self.listing(body)
         for m in calls:
             p = m.get("params") or {}
             tool = str(p.get("name") or "")
+            if tool == ATTACH:
+                if isinstance(msg, list):
+                    return self.deny(m.get("id"), tool, "Schreibzugriffe nicht im Stapel")
+                try:
+                    text = attach(p.get("arguments") or {}, self.headers.get("Authorization") or "")
+                    log(f"ERLAUBT {tool}")
+                    return self.answer(m.get("id"), text)
+                except Denied as e:
+                    return self.deny(m.get("id"), tool, str(e))
             if tool not in GUARDED:
                 if not tool.startswith(("list-", "get-", "search-")):  # second line of defence
                     return self.deny(m.get("id"), tool, "nur lesende Werkzeuge und Mail-Entwürfe sind freigegeben")

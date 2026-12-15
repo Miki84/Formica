@@ -1784,6 +1784,10 @@ def render_compose(cfg: dict) -> dict:
                             # the server reads the CA file at start: a new CA must restart the container
                             "DW_CA_HASH": hashlib.sha256(dw_ca.encode()).hexdigest()[:12],
                             **({"DW_INSECURE": "1"} if dw.get("insecure") else {})}}
+        if "files" in active:  # documents as PDF download in the chat (and as mail attachment)
+            services["docuware"]["volumes"].append("files_data:/files")
+            services["docuware"]["environment"].update(
+                {"DW_FILES": "/files", "DW_FILES_URL": webui_url(cfg).rstrip("/") + "/formica-files"})
     if "m365" in active:
         a = m365_app(cfg)
         services["m365"] = {
@@ -1805,7 +1809,10 @@ def render_compose(cfg: dict) -> dict:
             "image": IMAGES["m365guard"], "restart": "unless-stopped", "networks": ["formica"],
             "command": ["python3", "-u", "/app/guard.py"],
             "volumes": [str(HOME / "app" / "services" / "m365guard") + ":/app:ro"],
-            "environment": {"MG_UPSTREAM": "http://m365:3000"},
+            "environment": {"MG_UPSTREAM": "http://m365:3000",
+                            # attachments for drafts from links of "Dateien erzeugen" / DocuWare
+                            **({"MG_FILES": "http://files:8000"}
+                               if "files" in active and "mail_write" in m365_areas(cfg) else {})},
             "deploy": {"resources": {"limits": {"memory": "256m"}}}}
         services["m365read"] = {
             "image": IMAGES["m365read"], "restart": "unless-stopped", "networks": ["formica"],

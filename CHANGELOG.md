@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.12.0
+- **DocuWare-Dokument als PDF:** Mit dem neuen Werkzeug `docuware_datei` stellt das Modell ein DocuWare-Dokument als PDF-Datei im Chat bereit, zum Beispiel ein Werkszeugnis. Der Download-Link läuft über „Dateien erzeugen“, ist 7 Tage gültig (einstellbar) und wird danach gelöscht. Voraussetzung: die Lösung „Dateien erzeugen“ ist eingeschaltet. Höchstens 30 MB pro Dokument.
+- **Anhänge für Outlook-Entwürfe:** Das neue Werkzeug `formica-anhang-hinzufuegen` stellt der Microsoft-365-Wächter bereit. Es hängt Dateien mit Formica-Download-Link an einen eigenen Entwurf, etwa ein Werkszeugnis aus DocuWare oder eine Excel-Auswertung. Es nimmt nur Entwürfe und nur Formica-Links, höchstens 25 MB pro Datei (größere Dateien über eine Upload-Sitzung). Gesendet wird weiterhin nur vom Benutzer selbst in Outlook. Voraussetzung: Entwürfe erlaubt (M365-Bereich „Mails schreiben“) und „Dateien erzeugen“ eingeschaltet.
+
 ## 0.11.7
 - **Start-Skill „DocuWare-Auswertung“**: Summen und Anzahlen aus DocuWare, gruppiert nach einem Indexfeld, für jede Abteilung und Gesellschaft. Beispiele sind Kosten pro Kostenstelle, Projekt, Lieferant oder Gesellschaft.
   - Das Modell klärt Zeitraum, Datumsfeld, netto oder brutto und Belegart, sucht Archiv und Felder selbst und rechnet mit docuware_auswertung.
