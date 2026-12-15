@@ -462,6 +462,10 @@
           <div><input type="text" id="general.trusted_proxies" placeholder="z. B. 10.10.1.5"><div class="hint">Nur Anfragen von dieser Adresse werden als weitergeleitet anerkannt. Mehrere mit Komma.</div></div></div>
         <div class="row acc-internal"><span class="lbl">Stammzertifikat</span>
           <div><a class="btn small" href="/api/root-cert">formica-root-ca.crt herunterladen</a><div class="hint">Erst verfügbar, wenn Caddy einmal mit dieser Betriebsart gestartet ist.</div></div></div>
+        <div class="row"><label class="lbl" for="general.internal_ca">Interne Zertifizierungsstellen</label>
+          <div><textarea id="general.internal_ca" rows="3" style="width:100%;max-width:560px;font-family:monospace;font-size:11px" placeholder="-----BEGIN CERTIFICATE-----&#10;…&#10;-----END CERTIFICATE-----"></textarea>
+            <div><label class="small">Dateien hinzufügen (.cer/.crt/.pem, Base64 oder DER) <input type="file" multiple accept=".cer,.crt,.pem" onchange="addCaFiles(this)"></label></div>
+            <div class="hint">Stamm- und Zwischenzertifikate der eigenen CA (z. B. der Windows-CA), wenn interne Server wie DocuWare damit signiert sind. Open WebUI und die Dienste von Formica vertrauen ihnen dann zusätzlich zu den öffentlichen Zertifizierungsstellen. Wirkt nach „Speichern“ und „Übernehmen“.</div></div></div>
         <div class="row"><label class="lbl" for="general.admin_route">Formica-Verwaltung über Caddy</label>
           <div><select id="general.admin_route" style="max-width:220px"><option value="none">nein (nur Port 8095)</option><option value="port">eigener Port</option><option value="subdomain">Subdomain</option></select>
             <input type="number" id="general.admin_port" placeholder="8443" style="max-width:110px">
@@ -738,7 +742,7 @@ function switchTab(t) {
 }
 
 // ---------- Config ----------
-function fields() { return [...$("t-settings").querySelectorAll("input[id], select[id]")].filter(el => el.id.includes(".")); }
+function fields() { return [...$("t-settings").querySelectorAll("input[id], select[id], textarea[id]")].filter(el => el.id.includes(".")); }
 async function loadConfig() {
   const r = await api("/api/config");
   CFG = r.config;
@@ -1128,10 +1132,19 @@ async function loadSolutions() {
           <li>In Formica das Werkzeug eintragen, auf „Speichern“ klicken und übernehmen.</li>
           <li>In Open WebUI einen neuen Chat öffnen, das Werkzeug einschalten und es per Anfrage auslösen.</li>
         </ol></details></div>` : "";
+    const dwOauth = (st.auth || "oauth") === "oauth";
     const docuware = x.id === "docuware" ? `<div class="opts"><span class="small muted">DocuWare</span>
         <input type="text" data-dw="url" style="min-width:330px" placeholder="https://dms.domain.local/DocuWare/Platform" value="${esc(st.url || "")}">
         <input type="text" data-dw="organization" placeholder="Organisation (nur bei mehreren)" value="${esc(st.organization || "")}"></div>
-      <div class="opts"><span class="small muted">Anwendungsbenutzer</span>
+      <div class="opts"><span class="small muted">Anmeldung</span>
+        <select data-dw="auth" style="min-width:440px" onchange="document.querySelectorAll('.dw-oauth').forEach(e => e.style.display = this.value === 'oauth' ? '' : 'none'); document.querySelectorAll('.dw-trusted').forEach(e => e.style.display = this.value === 'oauth' ? 'none' : '')">
+          <option value="oauth"${dwOauth ? " selected" : ""}>App-Registrierung: jeder meldet sich selbst an (empfohlen)</option>
+          <option value="trusted"${dwOauth ? "" : " selected"}>Dienstkonto im Namen der Benutzer (vertrauenswürdiger Benutzer)</option></select></div>
+      <div class="opts dw-oauth"${dwOauth ? "" : ' style="display:none"'}><span class="small muted">App-Registrierung</span>
+        <input type="text" data-dw="client_id" style="min-width:300px" placeholder="Anwendungs-ID (Client-ID)" value="${esc(st.client_id || "")}">
+        <input type="password" data-dw="client_secret" placeholder="${st.client_secret ? "gespeichert" : "Client-Secret"}" value=""></div>
+      <p class="hint dw-oauth"${dwOauth ? "" : ' style="display:none"'}><b>In DocuWare</b> (Konfiguration → Integrationen → App-Registrierung): neue App vom Typ <b>Webanwendung</b>, Umleitungs-URL <code>${esc(x.dw_redirect || "https://…/oauth/clients/mcp:docuware/callback")}</code>, Scopes <code>docuware.platform dwprofile openid offline_access</code>; Client-ID und Client-Secret hier eintragen. Jeder Benutzer verbindet sich im Chat einmal mit DocuWare (Werkzeug-Symbol → DocuWare) und meldet sich dort an, auch per Windows/Entra, wenn DocuWare so eingerichtet ist. Open WebUI muss dem Zertifikat des DocuWare-Servers vertrauen: bei einer internen CA diese unter Einstellungen → Interne Zertifizierungsstellen eintragen.</p>
+      <div class="opts dw-trusted"${dwOauth ? ' style="display:none"' : ""}><span class="small muted">Anwendungsbenutzer</span>
         <input type="text" data-dw="user" placeholder="vertrauenswürdiger Benutzer" value="${esc(st.user || "")}">
         <input type="password" data-dw="password" placeholder="${st.password ? "gespeichert" : "Kennwort"}" value="">
         <select data-dw="match"><option value="email"${st.match !== "name" ? " selected" : ""}>Benutzer per E-Mail finden</option><option value="name"${st.match === "name" ? " selected" : ""}>Benutzername = Teil vor @</option></select></div>
@@ -1139,7 +1152,8 @@ async function loadSolutions() {
         <textarea data-dw="ca_pem" rows="2" style="min-width:330px;font-family:monospace;font-size:11px" placeholder="Stammzertifikat der internen CA (PEM), falls DocuWare ein internes Zertifikat hat">${esc(st.ca_pem || "")}</textarea>
         <label class="small"><input type="checkbox" data-dw="insecure"${st.insecure ? " checked" : ""}> nicht prüfen (nur Test)</label>
         <button class="btn small" onclick="solDocuware()">Speichern</button></div>
-      <p class="hint" style="margin-top:6px">Die Benutzer finden DocuWare im Chat über das Werkzeug-Symbol: Archive durchsuchen (Volltext und Indexfelder), Indexwerte und erkannten Text (OCR) eines Dokuments lesen, Link zum Öffnen in DocuWare. Nur lesen.<br>
+      <p class="hint" style="margin-top:6px">Die Benutzer finden DocuWare im Chat über das Werkzeug-Symbol: Archive durchsuchen (Volltext und Indexfelder), Indexwerte und erkannten Text (OCR) eines Dokuments lesen, Link zum Öffnen in DocuWare. Nur lesen.${x.dw_error ? `<br><span style="color:var(--bad)">Einrichtung: ${esc(x.dw_error)}</span>` : ""}</p>
+      <p class="hint dw-trusted"${dwOauth ? ' style="display:none"' : ""}>
       Jede Anfrage läuft als der Benutzer, der fragt: Formica meldet sich mit dem vertrauenswürdigen Anwendungsbenutzer im Namen dieses Benutzers an (DocuWare im eigenen Haus ab 7.10), DocuWares Rechte gelten unverändert. Zuordnung über die E-Mail-Adresse aus Open WebUI (bei Entra-Anmeldung dieselbe wie in DocuWare); wer in DocuWare fehlt, bekommt einen Hinweis statt Daten.<br>
       <b>In DocuWare</b>: einen Benutzer für Formica anlegen und ihn als vertrauenswürdigen Benutzer („Trusted User“) einrichten; für die Zuordnung per E-Mail muss er die Benutzerliste der Organisation lesen dürfen. Die Adresse darf auch die WebClient-Adresse sein. Anmeldungen im Namen der Benutzer können DocuWare-Lizenzen belegen.</p>` : "";
     const terminal = x.id === "terminal" ? `<div class="opts"><span class="small muted">Freigabe</span>
@@ -1254,6 +1268,20 @@ async function solN8n() {
   const r = await api("/api/solution/n8n", { settings: { tools } });
   if (!r.ok) return alert(r.error);
   await apply(false);
+}
+async function addCaFiles(inp) {
+  const ta = $("general.internal_ca");
+  for (const f of inp.files) {
+    const buf = new Uint8Array(await f.arrayBuffer());
+    const txt = new TextDecoder().decode(buf);
+    let pem = txt.includes("-----BEGIN CERTIFICATE-----") ? txt.trim() : "";
+    if (!pem) {  // DER: wrap as PEM
+      let b = ""; buf.forEach(c => b += String.fromCharCode(c));
+      pem = "-----BEGIN CERTIFICATE-----\n" + btoa(b).match(/.{1,64}/g).join("\n") + "\n-----END CERTIFICATE-----";
+    }
+    ta.value = (ta.value.trim() ? ta.value.trim() + "\n" : "") + pem;
+  }
+  inp.value = "";
 }
 async function solDocuware() {
   const settings = {};

@@ -168,12 +168,14 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, {})
 
     def do_POST(self):
+        # read the body first: an early answer would leave it on a kept-alive connection
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if self.path.split("?")[0].rstrip("/") != "/mcp":
             return self._send(404, {"error": "unbekannt"})
         if not hmac.compare_digest((self.headers.get("Authorization") or "").encode(), f"Bearer {KEY}".encode()):
             return self._send(401, {"error": "Schlüssel fehlt oder falsch"})
         try:
-            msg = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            msg = json.loads(raw or b"{}")
         except ValueError:
             return self._send(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON"}})
         if isinstance(msg, list):

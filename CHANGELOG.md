@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.11.0
+- **DocuWare mit App-Registrierung** (neu, empfohlen; DocuWare 7.11+): Jeder Benutzer meldet sich im Chat einmal selbst bei DocuWare an (Werkzeug-Symbol → DocuWare), auch per Windows/Entra, wenn DocuWare so eingerichtet ist. Kein Dienstkonto mit Sonderrechten mehr, DocuWares Rechte gelten unmittelbar. In DocuWare eine App vom Typ Webanwendung anlegen (Umleitungs-URL steht auf der Karte), Client-ID und Secret in Formica eintragen. Formica richtet die Anmeldung in Open WebUI ein (OAuth mit fester App, Erkennung des Identity Service über den DocuWare-Dienst). Bestehende Einrichtungen mit Dienstkonto bleiben, bis man umstellt.
+- **Interne Zertifizierungsstellen** (Einstellungen → Zugriff und Zertifikat): Stamm- und Zwischenzertifikate der eigenen CA, als Text oder als Datei (.cer/.crt/.pem, Base64 oder DER). Open WebUI und die Dienste von Formica vertrauen ihnen zusätzlich; Formica prüft beim Speichern, ob sie lesbar sind. Ändert sich die Liste, startet Open WebUI beim „Übernehmen“ neu.
+- Behoben: Der DocuWare- und der Dokumente-Dienst lasen den Inhalt einer abgewiesenen Anfrage nicht, sodass die nächste Anfrage auf derselben Verbindung scheiterte (betraf die automatische Erkennung der Anmeldung).
+
 ## 0.10.4
 - DocuWare: Ein neu eingetragenes Zertifikat (eigene CA) startet den DocuWare-Dienst beim „Übernehmen“ neu. Bisher änderte sich seit 0.10.3 nur die Datei, der Dienst lief mit der alten Liste weiter und meldete weiter „unable to get local issuer certificate“.
 

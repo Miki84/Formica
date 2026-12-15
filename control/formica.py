@@ -29,6 +29,7 @@ import os
 import re
 import secrets
 import shutil
+import ssl
 import subprocess
 import sys
 import tarfile
@@ -237,6 +238,7 @@ DEFAULTS = {
         "https_port": 443,
         "acme_email": "",
         "sub_domain": "",          # subdomains below this domain (e.g. domain.de for *.domain.de); empty = below the host
+        "internal_ca": "",         # PEM of the company's own CAs: trusted by Open WebUI and Formica's services
         "acme_challenge": "http",  # http (ports 80/443 open to the internet) | dns (no open port, DNS API)
         "dns_provider": "hetzner",
         "dns_token": "",           # API token of the DNS provider (Hetzner Console, read/write)
@@ -406,6 +408,10 @@ def load_config() -> dict:
             changed = True
         if normalize_names(cfg):  # up to 0.9.4 a pasted https://… stayed in the host field
             changed = True
+        dws = ((cfg.get("solutions") or {}).get("docuware") or {}).get("settings")
+        if isinstance(dws, dict) and "auth" not in dws and dws.get("user"):
+            dws["auth"] = "trusted"  # set up before 0.11: keep the service account until switched
+            changed = True
         if changed or not CONFIG.exists():
             save_config(cfg)
         return cfg
@@ -511,7 +517,10 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 # groups: Open WebUI group names, empty = admins only; internet: all / packages / none
                 "terminal": {"groups": "", "internet": "packages", "browser": False, "memory": 4, "cpus": 2},
                 # trusted application user of DocuWare (on-premises 7.10+); users matched by e-mail or account name
-                "docuware": {"url": "", "organization": "", "user": "", "password": "", "match": "email",
+                # auth: oauth = DocuWare app registration, every user signs in himself (recommended);
+                # trusted = service account acting on behalf of the users
+                "docuware": {"auth": "oauth", "client_id": "", "client_secret": "",
+                             "url": "", "organization": "", "user": "", "password": "", "match": "email",
                              "ca_pem": "", "insecure": False},
                 # an own Entra app (empty: the one of the user sign-in), read-only areas
                 "m365": {"tenant": "", "client_id": "", "client_secret": "",
@@ -641,6 +650,15 @@ def test_embeddings(cfg: dict) -> dict:
 
 def validate(cfg: dict) -> list[str]:
     errs = []
+    ica = (cfg["general"].get("internal_ca") or "").strip()
+    if ica and not re.fullmatch(r"(?s)(\s*-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+", ica):
+        errs.append("Interne Zertifizierungsstellen: nur Zertifikate im PEM-Format (Base64, "
+                    "-----BEGIN CERTIFICATE----- … -----END CERTIFICATE-----), keine Datei im DER-Format.")
+    elif ica:
+        try:  # a broken certificate here would break every TLS connection of Open WebUI
+            ssl.create_default_context().load_verify_locations(cadata=ica)
+        except (ssl.SSLError, ValueError) as e:
+            errs.append(f"Interne Zertifizierungsstellen: Zertifikat nicht lesbar ({e}).")
     sec = cfg["security"]
     if sec.get("audit") not in ("off", "metadata", "request"):
         errs.append("Sicherheit: Audit-Log off, metadata oder request")
@@ -752,7 +770,18 @@ def validate(cfg: dict) -> list[str]:
         dw = solution_conf(cfg, "docuware")["settings"]
         if not re.search(r"(?i)^https?://.+/docuware/platform", dw.get("url") or ""):
             errs.append("DocuWare: Adresse der Platform angeben, z. B. https://dms.domain.local/DocuWare/Platform.")
-        if not (dw.get("user") and dw.get("password")):
+        if (dw.get("ca_pem") or "").strip():
+            try:
+                ssl.create_default_context().load_verify_locations(cadata=dw["ca_pem"].strip())
+            except (ssl.SSLError, ValueError) as e:
+                errs.append(f"DocuWare: Zertifikat nicht lesbar, nur PEM (Base64) einfügen ({e}).")
+        if dw.get("auth", "oauth") == "oauth":
+            if not (dw.get("client_id") and dw.get("client_secret")):
+                errs.append("DocuWare: Client-ID und Client-Secret der App-Registrierung eintragen "
+                            "(DocuWare-Konfiguration → Integrationen → App-Registrierung, Typ Webanwendung).")
+            if not webui_url(cfg).startswith("https://"):
+                errs.append("DocuWare mit App-Registrierung: braucht HTTPS für Open WebUI (Umleitung nach der Anmeldung).")
+        elif not (dw.get("user") and dw.get("password")):
             errs.append("DocuWare: vertrauenswürdigen Anwendungsbenutzer und Kennwort eintragen.")
     if solution_conf(cfg, "m365")["enabled"]:
         a = m365_app(cfg)
@@ -831,13 +860,13 @@ def ca_bundle_text(cfg: dict) -> str:
     """With an own certificate: today's public CAs plus the CA certificates of the uploaded chain. Open WebUI
     calls its own https address (sign-in of MCP tools); its image trusts an older CA list, in which newer
     roots (e.g. SwissSign 2022) are missing. '' when not needed."""
-    if cfg["general"]["access"] != "cert" or not SYSTEM_CA.exists() or not (CERT_DIR / "cert.pem").exists():
-        return ""
-    pems = re.findall(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----",
-                      (CERT_DIR / "cert.pem").read_text(errors="replace"), re.S)
-    if len(pems) < 2:  # no chain uploaded: the public list has to do
-        return ""
-    return SYSTEM_CA.read_text() + "\n# Kette des eigenen Zertifikats (Formica)\n" + "\n".join(pems[1:]) + "\n"
+    internal = cfg["general"].get("internal_ca") or ""
+    chain = False
+    if cfg["general"]["access"] == "cert" and (CERT_DIR / "cert.pem").exists():
+        chain = len(re.findall(r"-----BEGIN CERTIFICATE-----", (CERT_DIR / "cert.pem").read_text(errors="replace"))) > 1
+    if not SYSTEM_CA.exists() or not (chain or internal.strip()):
+        return ""  # the public list of the image has to do
+    return trust_bundle(internal)
 
 
 def trust_bundle(extra: str = "") -> str:
@@ -1416,9 +1445,11 @@ def render_compose(cfg: dict) -> dict:
     }
     if c["task_model"]:
         webui_env["TASK_MODEL_EXTERNAL"] = c["task_model"]
-    if ca_bundle_text(cfg):  # aiohttp (OAuth, MCP), requests and httpx all use this list then
+    bundle = ca_bundle_text(cfg)
+    if bundle:  # aiohttp (OAuth, MCP), requests and httpx all use this list then
         webui_env.update({k: "/etc/formica/ca-bundle.pem" for k in
                           ("AIOHTTP_CLIENT_SSL_CERT_FILE", "SSL_CERT_FILE", "REQUESTS_CA_BUNDLE")})
+        webui_env["FORMICA_CA_HASH"] = hashlib.sha256(bundle.encode()).hexdigest()[:12]  # restart on change
     ms = user_sso(cfg)
     if ms:
         webui_env.update({
@@ -1481,7 +1512,22 @@ def render_compose(cfg: dict) -> dict:
         if n8n_tools(cfg):  # the workflow may want to know who asks (name, e-mail; signed)
             webui_env.update({"ENABLE_FORWARD_USER_INFO_HEADERS": "true",
                               "FORWARD_USER_INFO_HEADER_JWT_SECRET": s["hermes_jwt"]})
-    if "docuware" in active:
+    dwc = solution_conf(cfg, "docuware")["settings"]
+    if "docuware" in active and dwc.get("auth", "oauth") == "oauth":
+        dws = docuware_state()
+        if dws.get("client_info") and dws.get("key") == docuware_key(cfg):
+            # every user signs in at DocuWare himself (app registration, Windows/Entra SSO there)
+            tool_servers.append({
+                "type": "mcp", "url": "http://docuware:8000/mcp", "path": "", "auth_type": "oauth_2.1_static",
+                "key": "",
+                "config": {"enable": True,
+                           "access_grants": [{"principal_type": "user", "principal_id": "*", "permission": "read"}]},
+                "info": {"id": DW_ID, "name": "DocuWare",
+                         "description": "Dokumente im DocuWare-Archiv suchen und lesen, mit den Rechten des Benutzers",
+                         "oauth_client_info": dws["client_info"], "oauth_client_id": dwc["client_id"],
+                         "oauth_client_secret": dwc["client_secret"], "oauth_scope": DW_SCOPE,
+                         "oauth_resource_parameter": "omit"}})
+    elif "docuware" in active:
         tool_servers.append({
             "type": "mcp", "url": "http://docuware:8000/mcp", "path": "", "auth_type": "bearer",
             "key": s["docuware_key"],
@@ -1718,13 +1764,14 @@ def render_compose(cfg: dict) -> dict:
         dw = solution_conf(cfg, "docuware")["settings"]
         dw_dir = STACK / "docuware"
         dw_dir.mkdir(parents=True, exist_ok=True)
-        dw_ca = trust_bundle(dw.get("ca_pem") or "")
+        dw_ca = trust_bundle((cfg["general"].get("internal_ca") or "") + "\n" + (dw.get("ca_pem") or ""))
         (dw_dir / "ca.pem").write_text(dw_ca or "\n")
         services["docuware"] = {
             "image": IMAGES["docuware"], "restart": "unless-stopped", "networks": ["formica"],
             "command": ["python3", "-u", "/app/server.py"],
             "volumes": [str(HOME / "app" / "services" / "docuware") + ":/app:ro", "./docuware/ca.pem:/ca.pem:ro"],
-            "environment": {"DW_URL": dw.get("url", ""), "DW_ORG": dw.get("organization", ""),
+            "environment": {"DW_AUTH": dw.get("auth", "oauth"), "DW_SCOPE": DW_SCOPE,
+                            "DW_URL": dw.get("url", ""), "DW_ORG": dw.get("organization", ""),
                             "DW_USER": dw.get("user", ""), "DW_PASS": dw.get("password", ""),
                             "DW_MATCH": dw.get("match") or "email", "DW_KEY": s["docuware_key"],
                             "DW_JWT_SECRET": s["hermes_jwt"],
@@ -2013,6 +2060,9 @@ def apply_stack(pull: bool = False) -> bool:
         steps.append(skills_sync)
     if solution_conf(cfg, "m365")["enabled"]:
         steps.append(m365_sync)
+    if solution_conf(cfg, "docuware")["enabled"] and \
+            solution_conf(cfg, "docuware")["settings"].get("auth", "oauth") == "oauth":
+        steps.append(docuware_sync)
     if wanted_groups(cfg):
         steps.append(groups_sync)
     if pull and cfg["cleanup"].get("auto", True):  # the containers run on the new images now
@@ -2292,6 +2342,74 @@ def groups_sync(log) -> bool:
     except Exception as e:  # noqa: BLE001 - the tools and the terminal then stay admin-only
         log(f"Gruppen: {e}")
         event(f"Gruppen für Werkzeuge/Open Terminal: {e}", "warn")
+    return True
+
+
+DW_ID = "docuware"   # Open WebUI's OAuth client key mcp:docuware -> callback /oauth/clients/mcp:docuware/callback
+DW_SCOPE = "docuware.platform dwprofile openid offline_access"
+DW_STATE = HOME / "docuware.json"
+
+
+def docuware_state() -> dict:
+    try:
+        return json.loads(DW_STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def docuware_key(cfg: dict) -> str:
+    dw = solution_conf(cfg, "docuware")["settings"]
+    raw = f"{webui_url(cfg)}|{dw.get('url')}|{dw.get('client_id')}|{dw.get('client_secret')}|{DW_SCOPE}"
+    return hashlib.sha256(raw.encode()).hexdigest()[:16]
+
+
+def docuware_redirect(cfg: dict) -> str:
+    return webui_url(cfg) + f"/oauth/clients/mcp:{DW_ID}/callback"
+
+
+def docuware_sync(log) -> bool:
+    """App registration: Open WebUI learns DocuWare's sign-in (discovery through the DocuWare MCP server,
+    which points to DocuWare's Identity Service) with the client ID and secret given in Formica."""
+    cfg = load_config()
+    dw = solution_conf(cfg, "docuware")["settings"]
+    if docuware_state().get("key") == docuware_key(cfg):
+        return True
+    try:
+        token = owui_admin_token(cfg, log, "DocuWare")
+        if not token:
+            return True
+        probe = "import urllib.request as u; u.urlopen('http://docuware:8000/health', timeout=5)"
+        for _ in range(30):
+            p = subprocess.run(compose_cmd("exec", "-T", "open-webui", "python3", "-c", probe),
+                               capture_output=True, text=True, timeout=30)
+            if p.returncode == 0:
+                break
+            time.sleep(3)
+        else:
+            raise RuntimeError("DocuWare-Dienst antwortet nicht (Logs → docuware)")
+        code, body = owui_call(token, "POST", "/api/v1/configs/oauth/clients/register?type=mcp",
+                               {"url": "http://docuware:8000/mcp", "client_id": DW_ID,
+                                "client_secret": dw["client_secret"], "oauth_scope": DW_SCOPE})
+        info = {}
+        try:
+            info = json.loads(body or "{}")
+        except ValueError:
+            pass
+        if code != 200 or not info.get("oauth_client_info"):
+            raise RuntimeError(f"Anmeldung bei Open WebUI einrichten: {code} {str(info.get('detail') or body)[:300]}"
+                               " (prüfen: erreicht Open WebUI den DocuWare-Server, vertraut es dessen Zertifikat?)")
+        DW_STATE.write_text(json.dumps({"key": docuware_key(cfg), "client_info": info["oauth_client_info"],
+                                        "time": time.strftime("%Y-%m-%d %H:%M")}, indent=1))
+        render(cfg)
+        code, out = run(compose_cmd("up", "-d", "open-webui"), timeout=300)
+        if code != 0:
+            raise RuntimeError("Open WebUI neu starten: " + out.strip()[-300:])
+        log("DocuWare: Anmeldung in Open WebUI eingerichtet. Benutzer verbinden sich im Chat einmal mit DocuWare.")
+        event("DocuWare (App-Registrierung) in Open WebUI eingerichtet")
+    except Exception as e:  # noqa: BLE001
+        log(f"DocuWare: {e}")
+        DW_STATE.write_text(json.dumps({**docuware_state(), "error": str(e)}, indent=1))
+        event(f"DocuWare: {e}", "warn")
     return True
 
 
@@ -2923,6 +3041,9 @@ def solutions_status(cfg: dict) -> list[dict]:
                                  m365_state().get("error", ""),
                                  "own_app": bool(sc["settings"].get("client_id"))}}
                        if cat["id"] == "m365" else {}),
+                    **({"dw_redirect": docuware_redirect(cfg),
+                        "dw_error": "" if docuware_state().get("key") == docuware_key(cfg) else
+                        docuware_state().get("error", "")} if cat["id"] == "docuware" else {}),
                     **({"openui": {**openui_state(), "local": openui_local(cfg), "base": openui_base(cfg),
                                    "https": webui_url(cfg).startswith("https://")}} if cat["id"] == "genui" else {}),
                     "state": ("partial" if cat["id"] == "genui" and sc["enabled"] and
@@ -4258,9 +4379,13 @@ class Handler(BaseHTTPRequestHandler):
                         except (TypeError, ValueError):
                             return self._json(400, {"error": "Arbeitsspeicher (GB) und CPU-Kerne als Zahl angeben"})
                     if sid == "docuware":
-                        for k in ("url", "organization", "user", "ca_pem"):
+                        for k in ("url", "organization", "user", "ca_pem", "client_id"):
                             if k in ds:
                                 st[k] = str(ds[k]).strip()
+                        if ds.get("auth") in ("oauth", "trusted"):
+                            st["auth"] = ds["auth"]
+                        if ds.get("client_secret") and ds["client_secret"] != "********":
+                            st["client_secret"] = ds["client_secret"].strip()
                         if ds.get("password") and ds["password"] != "********":
                             st["password"] = ds["password"]
                         if ds.get("match") in ("email", "name"):

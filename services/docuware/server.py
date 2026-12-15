@@ -6,7 +6,15 @@ server finds that user in DocuWare (by e-mail or account name) and logs on as a 
 on his behalf (OAuth grant "trusted", on-premises DocuWare 7.10+). So DocuWare's own rights decide what
 the model sees. Python standard library only.
 
+Two ways to sign in (DW_AUTH):
+  oauth    DocuWare app registration (7.11+): every user signs in at DocuWare himself, through Open WebUI
+           (OAuth authorization code). This server tells Open WebUI where DocuWare's Identity Service is
+           (RFC 9728 protected resource metadata) and uses the user's token as it comes. No service account.
+  trusted  as described above, with a trusted application user.
+
 Environment:
+  DW_AUTH           oauth | trusted (default trusted)
+  DW_SCOPE          scopes for the app registration (oauth)
   DW_URL            DocuWare Platform URL, e.g. https://dms.domain.local/DocuWare/Platform
   DW_USER/DW_PASS   trusted application user (DocuWare: trusted user right)
   DW_ORG            organization name (optional, only with several organizations)
@@ -41,7 +49,10 @@ KEY = ENV("DW_KEY") or ""
 JWT_SECRET = ENV("DW_JWT_SECRET") or ""
 PORT = int(ENV("DW_PORT") or 8000)
 CLIENT_ID = "docuware.platform.net.client"
-VERSION = "1.0"
+AUTH = ENV("DW_AUTH") or "trusted"
+SCOPE = ENV("DW_SCOPE") or "docuware.platform dwprofile openid offline_access"
+BEARER = "\x00bearer:"  # dw_user value that carries the user's own token (oauth)
+VERSION = "1.1"
 
 if ENV("DW_INSECURE") == "1":
     CTX = ssl._create_unverified_context()  # noqa: S323 - explicit test switch
@@ -80,14 +91,28 @@ def http(url: str, data: bytes | None = None, headers: dict | None = None, metho
         raise DWError(f"DocuWare nicht erreichbar ({getattr(e, 'reason', e)})") from None
 
 
+_identity = ""
+
+
+def identity_url() -> str:
+    """DocuWare's Identity Service (the OAuth authorization server)."""
+    global _identity
+    if _identity:
+        return _identity
+    code, body, _ = http(URL + "/Home/IdentityServiceInfo", headers={"Accept": "application/json"})
+    if code != 200:
+        raise DWError(f"Identity Service nicht gefunden ({code})")
+    _identity = json.loads(body).get("IdentityServiceUrl", "").rstrip("/")
+    if not _identity:
+        raise DWError("DocuWare nennt keinen Identity Service")
+    return _identity
+
+
 def token_endpoint() -> str:
     global _token_endpoint
     if _token_endpoint:
         return _token_endpoint
-    code, body, _ = http(URL + "/Home/IdentityServiceInfo", headers={"Accept": "application/json"})
-    if code != 200:
-        raise DWError(f"Identity Service nicht gefunden ({code})")
-    ids = json.loads(body).get("IdentityServiceUrl", "").rstrip("/")
+    ids = identity_url()
     code, body, _ = http(ids + "/.well-known/openid-configuration", headers={"Accept": "application/json"})
     if code != 200:
         raise DWError(f"Identity Service antwortet nicht ({code})")
@@ -97,6 +122,8 @@ def token_endpoint() -> str:
 
 def get_token(dw_user: str) -> str:
     """Access token as dw_user (trusted user logon); empty dw_user: the trusted user himself."""
+    if dw_user.startswith(BEARER):
+        return dw_user[len(BEARER):]
     with LOCK:
         hit = _tokens.get(dw_user)
         if hit and hit[0] > time.time() + 60:
@@ -130,6 +157,8 @@ def api(dw_user: str, path: str, body=None, accept: str = "application/json", ra
     if data is not None:
         headers["Content-Type"] = "application/json"
     code, out, ctype = http(URL + path, data, headers, "POST" if data is not None else "GET")
+    if code == 401 and dw_user.startswith(BEARER):
+        raise DWError("DocuWare-Anmeldung abgelaufen oder ungültig: im Chat über das Werkzeug-Symbol neu mit DocuWare verbinden.")
     if code == 401:  # token revoked: once more with a new one
         with LOCK:
             _tokens.pop(dw_user, None)
@@ -388,20 +417,42 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(data)
 
     def do_GET(self):
-        if self.path.split("?")[0] in ("/", "/health"):
-            return self._send(200, {"ok": True, "docuware": URL})
+        path = self.path.split("?")[0].rstrip("/")
+        if path in ("", "/health"):
+            return self._send(200, {"ok": True, "docuware": URL, "auth": AUTH})
+        if AUTH == "oauth" and path in ("/.well-known/oauth-protected-resource",
+                                        "/.well-known/oauth-protected-resource/mcp"):
+            try:  # no "resource": DocuWare's Identity Service does not know resource indicators
+                return self._send(200, {"authorization_servers": [identity_url()],
+                                        "scopes_supported": SCOPE.split(),
+                                        "bearer_methods_supported": ["header"],
+                                        "resource_name": "DocuWare"})
+            except DWError as e:
+                log(f"Identity Service: {e}")
+                return self._send(502, {"error": str(e)})
         self._send(405, {"error": "nur POST /mcp"})
 
     def do_DELETE(self):
         self._send(200, {})
 
+    def prm_url(self) -> str:
+        return f"http://{self.headers.get('Host') or 'docuware:8000'}/.well-known/oauth-protected-resource/mcp"
+
     def do_POST(self):
+        # read the body first: an early answer would leave it on a kept-alive connection
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         if self.path.split("?")[0].rstrip("/") != "/mcp":
             return self._send(404, {"error": "unbekannt"})
-        if not hmac.compare_digest((self.headers.get("Authorization") or "").encode(), f"Bearer {KEY}".encode()):
+        auth = self.headers.get("Authorization") or ""
+        if AUTH == "oauth":
+            if not auth.lower().startswith("bearer ") or len(auth) < 20:
+                return self._send(401, {"error": "Anmeldung bei DocuWare nötig"},
+                                  {"WWW-Authenticate": f'Bearer resource_metadata="{self.prm_url()}"'})
+            self.token = auth[7:].strip()
+        elif not hmac.compare_digest(auth.encode(), f"Bearer {KEY}".encode()):
             return self._send(401, {"error": "Schlüssel fehlt oder falsch"})
         try:
-            msg = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+            msg = json.loads(raw or b"{}")
         except ValueError:
             return self._send(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON"}})
         if isinstance(msg, list):
@@ -435,10 +486,14 @@ class Handler(BaseHTTPRequestHandler):
             if name not in TOOLS:
                 return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unbekanntes Werkzeug {name}"}}
             try:
-                user = self.user()
-                dw_user = dw_user_for(user)
+                if AUTH == "oauth":
+                    user = {"email": self.headers.get("X-OpenWebUI-User-Email") or "?"}
+                    dw_user = BEARER + self.token
+                else:
+                    user = self.user()
+                    dw_user = dw_user_for(user)
                 result = TOOLS[name][0](dw_user, args)
-                log(f"{name} für {user.get('email')} als {dw_user}")
+                log(f"{name} für {user.get('email')}" + ("" if AUTH == "oauth" else f" als {dw_user}"))
                 return ok({"content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=1)}]})
             except (DWError, PermissionError, KeyError, ValueError) as e:
                 log(f"{name}: {e}")
@@ -456,9 +511,14 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    if not (URL and USER and PASS and KEY):
-        sys.exit("DW_URL, DW_USER, DW_PASS und DW_KEY sind nötig")
-    log(f"DocuWare-MCP {VERSION} für {URL}, Zuordnung per {MATCH}, Port {PORT}")
+    if AUTH == "oauth":
+        if not URL:
+            sys.exit("DW_URL ist nötig")
+        log(f"DocuWare-MCP {VERSION} für {URL}, Anmeldung per App-Registrierung (jeder Benutzer selbst), Port {PORT}")
+    else:
+        if not (URL and USER and PASS and KEY):
+            sys.exit("DW_URL, DW_USER, DW_PASS und DW_KEY sind nötig")
+        log(f"DocuWare-MCP {VERSION} für {URL}, Zuordnung per {MATCH}, Port {PORT}")
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
 
