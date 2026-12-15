@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.12.1
+- Anmeldung mit Microsoft: Namen im Format „Nachname, Vorname“ (so liefert Entra oft den Anzeigenamen) stellt Formica in Open WebUI auf „Vorname Nachname“ um. Bisher begrüßte Open WebUI mit „Hallo, Nachname,“. Das gilt für bestehende Benutzer beim „Übernehmen“ und für neue Benutzer spätestens zwei Minuten nach ihrer ersten Anmeldung.
+
 ## 0.12.0
 - **DocuWare-Dokument als PDF:** Mit dem neuen Werkzeug `docuware_datei` stellt das Modell ein DocuWare-Dokument als PDF-Datei im Chat bereit, zum Beispiel ein Werkszeugnis. Der Download-Link läuft über „Dateien erzeugen“, ist 7 Tage gültig (einstellbar) und wird danach gelöscht. Voraussetzung: die Lösung „Dateien erzeugen“ ist eingeschaltet. Höchstens 30 MB pro Dokument.
 - **Anhänge für Outlook-Entwürfe:** Das neue Werkzeug `formica-anhang-hinzufuegen` stellt der Microsoft-365-Wächter bereit. Es hängt Dateien mit Formica-Download-Link an einen eigenen Entwurf, etwa ein Werkszeugnis aus DocuWare oder eine Excel-Auswertung. Es nimmt nur Entwürfe und nur Formica-Links, höchstens 25 MB pro Datei (größere Dateien über eine Upload-Sitzung). Gesendet wird weiterhin nur vom Benutzer selbst in Outlook. Voraussetzung: Entwürfe erlaubt (M365-Bereich „Mails schreiben“) und „Dateien erzeugen“ eingeschaltet.

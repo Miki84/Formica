@@ -2077,6 +2077,8 @@ def apply_stack(pull: bool = False) -> bool:
         steps.append(docuware_sync)
     if wanted_groups(cfg):
         steps.append(groups_sync)
+    if user_sso(cfg):
+        steps.append(user_names_fix)
     if pull and cfg["cleanup"].get("auto", True):  # the containers run on the new images now
         steps.append(cleanup_step)
     if pull:  # freshly pulled: compare again
@@ -3753,6 +3755,54 @@ def cleanup_watch() -> None:
         time.sleep(600)
 
 
+NAME_RE = re.compile(r"^\s*([^,@]+?)\s*,\s*([^,@]+?)\s*$")
+
+
+def user_names_fix(log=None) -> bool:
+    """Entra often delivers display names as "Nachname, Vorname"; Open WebUI greets with the first word
+    ("Hallo, Nachname,"). Formica turns them into "Vorname Nachname", for existing and new users."""
+    log = log or (lambda m: None)
+    cfg = load_config()
+    if not user_sso(cfg):
+        return True
+    try:
+        if owui_call("-", "GET", "/health", timeout=20)[0] != 200:
+            return True
+        adm = owui_admin()
+        if not adm:
+            return True
+        token = owui_token(cfg, *adm)
+        code, body = owui_call(token, "GET", "/api/v1/users/all")
+        if code != 200:
+            raise RuntimeError(f"Benutzerliste: {code} {body[:200]}")
+        changed = []
+        for u in json.loads(body).get("users") or []:
+            m = NAME_RE.match(u.get("name") or "")
+            if not m:
+                continue
+            new = f"{m.group(2)} {m.group(1)}"
+            code, body = owui_call(token, "POST", f"/api/v1/users/{u['id']}/update", {"name": new})
+            if code == 200:
+                changed.append(new)
+            else:
+                log(f"Namen: {u.get('name')}: {code} {body[:150]}")
+        if changed:
+            log(f"Namen auf „Vorname Nachname“ umgestellt: {', '.join(changed[:20])}"
+                + (f" und {len(changed) - 20} weitere" if len(changed) > 20 else ""))
+    except Exception as e:  # noqa: BLE001 - next round
+        log(f"Namen: {e}")
+    return True
+
+
+def names_watch() -> None:
+    """New Entra users appear on their first sign-in: their name is turned within two minutes."""
+    time.sleep(60)
+    while True:
+        if not JOB.running:
+            user_names_fix(lambda m: log(m))
+        time.sleep(120)
+
+
 def self_update() -> tuple[bool, str]:
     """Runs app/update.sh in a helper container: it may replace this one."""
     if not (HOME / "app" / ".git").exists():
@@ -4672,6 +4722,7 @@ def serve() -> None:
     threading.Thread(target=check_update, daemon=True).start()
     BackupScheduler()
     threading.Thread(target=cleanup_watch, daemon=True).start()
+    threading.Thread(target=names_watch, daemon=True).start()
     migrate_control()
     if needs_setup(cfg):
         log(f"Einrichtung offen. Einrichtungscode: {setup_token()}")
