@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.11.4
+- DocuWare: neues Werkzeug **docuware_auswertung**. Es zählt und summiert direkt in DocuWare, gruppiert nach einem Feld (z. B. Kosten pro Kostenstelle in einem Zeitraum, Rechnungen pro Lieferant), und gibt nur das Ergebnis an den Chat. Bisher holte das Modell dafür alle Treffer mit allen Indexfeldern und sprengte damit den Kontext („request exceeds the context window“). Ausgewertet werden höchstens 20.000 Dokumente pro Anfrage.
+- DocuWare-Suche: Die Ergebnisse sind auf eine Größe begrenzt, die in den Chat passt, und nennen die Gesamtzahl der Treffer. Mit `nur_felder` lassen sich die zurückgegebenen Indexfelder einschränken.
+
 ## 0.11.3
 - „Verbindung prüfen“ (DocuWare) zeigt bei Zertifikatsfehlern Folgendes: welches Zertifikat der Server zeigt und wer es ausgestellt hat, welchen eigenen Zertifizierungsstellen Open WebUI vertraut und welche davon fehlt.
 

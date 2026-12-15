@@ -52,7 +52,7 @@ CLIENT_ID = "docuware.platform.net.client"
 AUTH = ENV("DW_AUTH") or "trusted"
 SCOPE = ENV("DW_SCOPE") or "docuware.platform dwprofile openid offline_access"
 BEARER = "\x00bearer:"  # dw_user value that carries the user's own token (oauth)
-VERSION = "1.1"
+VERSION = "1.2"
 
 if ENV("DW_INSECURE") == "1":
     CTX = ssl._create_unverified_context()  # noqa: S323 - explicit test switch
@@ -65,6 +65,11 @@ LOCK = threading.Lock()
 _token_endpoint = ""
 _tokens: dict = {}      # DocuWare user -> (expires, token)
 _users = (0.0, [])      # (time, users of the organization)
+
+
+MAX_RESULT = 24000   # characters of one search result for the chat (a few thousand tokens)
+PAGE = 500           # documents per query page in evaluations
+MAX_DOCS = 20000     # documents per evaluation at most
 
 
 def log(msg: str) -> None:
@@ -303,7 +308,7 @@ def t_search(dw_user: str, args: dict):
         raise DWError("Bitte einen Suchtext oder Feldwerte angeben.")
     wanted = args.get("archiv_id")
     fcs = [c for c in cabinets(dw_user) if not wanted or c["id"] == wanted or c["name"] == wanted]
-    hits, errors = [], []
+    hits, errors, total = [], [], 0
     for fc in fcs:
         if len(hits) >= limit:
             break
@@ -314,13 +319,138 @@ def t_search(dw_user: str, args: dict):
         except DWError as e:
             errors.append(f"{fc['name']}: {e}")
             continue
+        cnt = data.get("Count") or {}
+        total += int(cnt.get("Value") or 0) if isinstance(cnt, dict) else 0
         for d in data.get("Items") or []:
             hits.append({"archiv": fc["name"], "archiv_id": fc["id"], "dokument_id": d.get("Id"),
                          "titel": d.get("Title") or "", "felder": fields_of(d),
                          "link": open_link(fc["id"], d.get("Id"))})
-    out = {"treffer": hits[:limit]}
+    hits = hits[:limit]
+    only = [x.lower() for x in args.get("nur_felder") or []]
+    if only:
+        for h in hits:
+            h["felder"] = {k: v for k, v in h["felder"].items() if k.lower() in only}
+    out = {"treffer": hits}
+    if total > len(hits):
+        out["gesamt"] = total
+        out["hinweis"] = (f"{total} Treffer, gezeigt {len(hits)}. Für Summen, Anzahlen oder Auswertungen "
+                          "docuware_auswertung verwenden statt viele Treffer zu laden.")
+    while len(json.dumps(out, ensure_ascii=False)) > MAX_RESULT and len(out["treffer"]) > 1:
+        out["treffer"] = out["treffer"][:max(1, len(out["treffer"]) * 2 // 3)]
+        out["hinweis"] = (f"Ergebnis gekürzt auf {len(out['treffer'])} Treffer, damit es in den Chat passt; "
+                          "mit nur_felder weniger Felder anfordern oder docuware_auswertung verwenden.")
     if errors and not hits:
         out["hinweise"] = errors[:5]
+    return out
+
+
+def number(v):
+    """Amount from DocuWare: number, or text like 1.234,56 / 1234.56 / 1 234,56 €."""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v)
+    t = re.sub(r"[^\d,.\-]", "", str(v))
+    if not t:
+        return None
+    if "," in t and "." in t:
+        t = t.replace(".", "").replace(",", ".") if t.rfind(",") > t.rfind(".") else t.replace(",", "")
+    elif "," in t:
+        t = t.replace(",", ".")
+    try:
+        return float(t)
+    except ValueError:
+        return None
+
+
+def raw_fields(doc: dict) -> dict:
+    """DB name and label (lower case) -> value."""
+    out = {}
+    for f in doc.get("Fields") or []:
+        v = value_of(f)
+        for k in (f.get("FieldName"), f.get("FieldLabel")):
+            if k:
+                out[k.lower()] = v
+    return out
+
+
+def t_report(dw_user: str, args: dict):
+    """Counts and sums in DocuWare itself, page by page: only the totals go back to the chat."""
+    fc = args["archiv_id"]
+    group = (args.get("gruppieren_nach") or "").strip()
+    sumf = (args.get("summe_feld") or "").strip()
+    base = []
+    if (args.get("suchtext") or "").strip():
+        base.append({"DBName": "DocuWareFulltext", "Value": [args["suchtext"].strip()]})
+    lists = {}
+    for k, v in (args.get("felder") or {}).items():
+        if isinstance(v, list):
+            lists[k] = [str(x) for x in v if str(x).strip()]
+        else:
+            base.append({"DBName": k, "Value": [str(v)]})
+    if args.get("von") or args.get("bis"):
+        base.append({"DBName": args.get("datum_feld") or "DWSTOREDATETIME",
+                     "Value": [args.get("von") or "", args.get("bis") or ""]})
+    if not base and not lists:
+        raise DWError("Bitte Feldwerte, einen Zeitraum (datum_feld mit von/bis) oder einen Suchtext angeben.")
+    # a list of values: one query per value (DocuWare combines conditions with And)
+    variants = [base]
+    for k, vals in lists.items():
+        variants = [c + [{"DBName": k, "Value": [v]}] for c in variants for v in vals] if vals else variants
+    seen, groups, docs, no_value, limited, plain = set(), {}, 0, 0, False, False
+    want = [f for f in (group, sumf) if f]
+    for cond in variants:
+        start = 0
+        while True:
+            q = {"Condition": cond, "Operation": "And", "Count": PAGE, "Start": start, "ForceRefresh": True}
+            if want and not plain:
+                q["Fields"] = want
+            try:
+                data = api(dw_user, f"/FileCabinets/{urllib.parse.quote(fc)}/Query/DialogExpression", q)
+            except DWError as e:
+                if plain or not want or " 400" not in str(e):
+                    raise
+                plain = True  # this DocuWare does not take the field selection: all fields then
+                continue
+            items = data.get("Items") or []
+            for d in items:
+                if d.get("Id") in seen:
+                    continue
+                seen.add(d.get("Id"))
+                docs += 1
+                rf = raw_fields(d)
+                key = str(rf.get(group.lower()) if group else "gesamt")
+                if group and rf.get(group.lower()) in (None, ""):
+                    key = "(leer)"
+                g = groups.setdefault(key, {"anzahl": 0, "summe": 0.0})
+                g["anzahl"] += 1
+                if sumf:
+                    n = number(rf.get(sumf.lower()))
+                    if n is None:
+                        no_value += 1
+                    else:
+                        g["summe"] += n
+            if len(items) < PAGE:
+                break
+            start += PAGE
+            if len(seen) >= MAX_DOCS:
+                limited = True
+                break
+        if limited:
+            break
+    rows = sorted(({"gruppe": k, "anzahl": v["anzahl"], **({"summe": round(v["summe"], 2)} if sumf else {})}
+                   for k, v in groups.items()), key=lambda r: (-r.get("summe", 0), -r["anzahl"]))
+    out = {"dokumente": docs, "ergebnis": rows[:200]}
+    if sumf:
+        out["summe_gesamt"] = round(sum(v["summe"] for v in groups.values()), 2)
+        if no_value:
+            out["ohne_betrag"] = no_value
+        if docs and no_value == docs:
+            out["hinweis"] = f"Feld {sumf} hatte bei keinem Dokument eine Zahl: Feldnamen mit docuware_felder prüfen."
+    if len(rows) > 200:
+        out["weitere_gruppen"] = len(rows) - 200
+    if limited:
+        out["begrenzt"] = f"Nur die ersten {MAX_DOCS} Dokumente ausgewertet; Zeitraum oder Filter enger fassen."
     return out
 
 
@@ -363,7 +493,27 @@ TOOLS = {
                                       "Platzhalter * erlaubt", "additionalProperties": {"type": "string"}},
                            "von": {"type": "string", "description": "optional: abgelegt ab (JJJJ-MM-TT)"},
                            "bis": {"type": "string", "description": "optional: abgelegt bis (JJJJ-MM-TT)"},
-                           "anzahl": {"type": "integer", "description": "höchstens so viele Treffer (Standard 10)"}}}),
+                           "anzahl": {"type": "integer", "description": "höchstens so viele Treffer (Standard 10)"},
+                           "nur_felder": {"type": "array", "items": {"type": "string"},
+                                          "description": "optional: nur diese Indexfelder zurückgeben (spart Platz)"}}}),
+    "docuware_auswertung": (t_report, "Wertet viele Dokumente direkt in DocuWare aus und liefert nur Ergebnisse: "
+                            "Anzahl und Summe eines Betragsfelds, gruppiert nach einem Feld (z. B. Kosten pro "
+                            "Kostenstelle, Rechnungen pro Lieferant), gefiltert nach Feldwerten und Zeitraum. "
+                            "Für Summen, Anzahlen und Übersichten immer dieses Werkzeug statt docuware_suche nehmen. "
+                            "Feldnamen vorher mit docuware_felder ermitteln. Ein Aufruf genügt auch für mehrere "
+                            "Werte: Liste in felder angeben.",
+                            {"type": "object", "properties": {
+                                "archiv_id": {"type": "string"},
+                                "gruppieren_nach": {"type": "string", "description": "Feldname, z. B. KOSTENSTELLE"},
+                                "summe_feld": {"type": "string", "description": "Betragsfeld, z. B. NETTOBETRAG"},
+                                "felder": {"type": "object", "description": "Filter: Feldname -> Wert oder Liste von "
+                                           "Werten (jeder Wert einzeln, Platzhalter * erlaubt)"},
+                                "datum_feld": {"type": "string", "description": "Datumsfeld für den Zeitraum, z. B. "
+                                               "RECHNUNGSDATUM (sonst DWSTOREDATETIME = Ablagedatum)"},
+                                "von": {"type": "string", "description": "JJJJ-MM-TT"},
+                                "bis": {"type": "string", "description": "JJJJ-MM-TT"},
+                                "suchtext": {"type": "string", "description": "optional: Volltext"}},
+                             "required": ["archiv_id"]}),
     "docuware_dokument": (t_document, "Liest ein Dokument: alle Indexwerte und den erkannten Text (OCR) des Inhalts.",
                           {"type": "object", "properties": {
                               "archiv_id": {"type": "string"}, "dokument_id": {"type": "string"},
@@ -476,7 +626,10 @@ class Handler(BaseHTTPRequestHandler):
                        "capabilities": {"tools": {"listChanged": False}},
                        "serverInfo": {"name": "DocuWare", "version": VERSION},
                        "instructions": "DocuWare-Dokumentenarchiv (nur lesen). Erst docuware_suche, dann "
-                                       "docuware_dokument für Inhalt und Indexwerte. Links zu Dokumenten angeben."})
+                                       "docuware_dokument für Inhalt und Indexwerte. Links zu Dokumenten angeben. "
+                                       "Für Summen, Anzahlen und Übersichten über viele Dokumente "
+                                       "docuware_auswertung verwenden (rechnet in DocuWare, nur das Ergebnis "
+                                       "kommt zurück), nicht viele Suchen hintereinander."})
         if method == "ping":
             return ok({})
         if method == "tools/list":
