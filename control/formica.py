@@ -1729,6 +1729,8 @@ def render_compose(cfg: dict) -> dict:
                             "DW_MATCH": dw.get("match") or "email", "DW_KEY": s["docuware_key"],
                             "DW_JWT_SECRET": s["hermes_jwt"],
                             **({"DW_CA": "/ca.pem"} if dw_ca else {}),
+                            # the server reads the CA file at start: a new CA must restart the container
+                            "DW_CA_HASH": hashlib.sha256(dw_ca.encode()).hexdigest()[:12],
                             **({"DW_INSECURE": "1"} if dw.get("insecure") else {})}}
     if "m365" in active:
         a = m365_app(cfg)

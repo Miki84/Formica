@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.10.4
+- DocuWare: Ein neu eingetragenes Zertifikat (eigene CA) startet den DocuWare-Dienst beim „Übernehmen“ neu. Bisher änderte sich seit 0.10.3 nur die Datei, der Dienst lief mit der alten Liste weiter und meldete weiter „unable to get local issuer certificate“.
+
 ## 0.10.3
 - DocuWare: Der Dienst prüft das Zertifikat des DocuWare-Servers jetzt mit einer aktuellen Liste der Zertifizierungsstellen, ergänzt um die Kette des in Formica hochgeladenen Firmenzertifikats und die eigene CA aus den DocuWare-Einstellungen. Behebt „unable to get local issuer certificate“, wenn der DocuWare-Server sein Zwischenzertifikat nicht mitschickt oder die Stammstelle neu ist (z. B. SwissSign 2022).
 
