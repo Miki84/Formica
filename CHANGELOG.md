@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.11.6
+- docuware_auswertung: Mit `top` (höchstens 10) liefert die Auswertung pro Gruppe zusätzlich die größten Belege mit Betrag, Titel, Datum und Link. So lassen sich auffällige Summen sofort nachprüfen.
+
 ## 0.11.5
 - DocuWare: Ein Chat sprengt den Kontext des Modells nicht mehr, auch wenn das Modell statt der Auswertung viele Suchen hintereinander startet.
   - Jede Suche liefert höchstens etwa 3.000 Tokens, standardmäßig 10 und höchstens 25 Treffer, kompakt formatiert.

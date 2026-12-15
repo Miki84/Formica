@@ -52,7 +52,7 @@ CLIENT_ID = "docuware.platform.net.client"
 AUTH = ENV("DW_AUTH") or "trusted"
 SCOPE = ENV("DW_SCOPE") or "docuware.platform dwprofile openid offline_access"
 BEARER = "\x00bearer:"  # dw_user value that carries the user's own token (oauth)
-VERSION = "1.3"
+VERSION = "1.4"
 
 if ENV("DW_INSECURE") == "1":
     CTX = ssl._create_unverified_context()  # noqa: S323 - explicit test switch
@@ -441,7 +441,9 @@ def t_report(dw_user: str, args: dict):
     for k, vals in lists.items():
         variants = [c + [{"DBName": k, "Value": [v]}] for c in variants for v in vals] if vals else variants
     seen, groups, docs, no_value, limited, plain = set(), {}, 0, 0, False, False
-    want = [f for f in (group, sumf) if f]
+    top = max(0, min(int(args.get("top") or 0), 10))
+    datef = db(args.get("datum_feld")) if args.get("datum_feld") else ""
+    want = [f for f in (group, sumf, datef if top else "") if f]
     for cond in variants:
         start = 0
         while True:
@@ -465,7 +467,7 @@ def t_report(dw_user: str, args: dict):
                 key = str(rf.get(group.lower()) if group else "gesamt")
                 if group and rf.get(group.lower()) in (None, ""):
                     key = "(leer)"
-                g = groups.setdefault(key, {"anzahl": 0, "summe": 0.0})
+                g = groups.setdefault(key, {"anzahl": 0, "summe": 0.0, "top": []})
                 g["anzahl"] += 1
                 if sumf:
                     n = number(rf.get(sumf.lower()))
@@ -473,6 +475,10 @@ def t_report(dw_user: str, args: dict):
                         no_value += 1
                     else:
                         g["summe"] += n
+                        if top:
+                            g["top"].append((n, d.get("Id"), d.get("Title") or "", rf.get(datef.lower()) if datef else None))
+                            if len(g["top"]) > top * 4:  # keep the list short while counting
+                                g["top"] = sorted(g["top"], key=lambda x: -x[0])[:top]
             if len(items) < PAGE:
                 break
             start += PAGE
@@ -481,7 +487,11 @@ def t_report(dw_user: str, args: dict):
                 break
         if limited:
             break
-    rows = sorted(({"gruppe": k, "anzahl": v["anzahl"], **({"summe": round(v["summe"], 2)} if sumf else {})}
+    def biggest(v):
+        return [{"betrag": round(n, 2), "titel": t[:80], **({"datum": dt} if dt else {}), "dokument_id": i,
+                 "link": open_link(fc, i)} for n, i, t, dt in sorted(v["top"], key=lambda x: -x[0])[:top]]
+    rows = sorted(({"gruppe": k, "anzahl": v["anzahl"], **({"summe": round(v["summe"], 2)} if sumf else {}),
+                    **({"groesste": biggest(v)} if top and sumf else {})}
                    for k, v in groups.items()), key=lambda r: (-r.get("summe", 0), -r["anzahl"]))
     out = {"dokumente": docs, "ergebnis": rows[:200]}
     if sumf:
@@ -556,7 +566,10 @@ TOOLS = {
                                                "RECHNUNGSDATUM (sonst DWSTOREDATETIME = Ablagedatum)"},
                                 "von": {"type": "string", "description": "JJJJ-MM-TT"},
                                 "bis": {"type": "string", "description": "JJJJ-MM-TT"},
-                                "suchtext": {"type": "string", "description": "optional: Volltext"}},
+                                "suchtext": {"type": "string", "description": "optional: Volltext"},
+                                "top": {"type": "integer", "description": "optional: so viele größte Belege pro "
+                                        "Gruppe mitliefern (Betrag, Titel, Datum, Link), höchstens 10. Gut zum "
+                                        "Nachprüfen großer Summen."}},
                              "required": ["archiv_id"]}),
     "docuware_dokument": (t_document, "Liest ein Dokument: alle Indexwerte und den erkannten Text (OCR) des Inhalts.",
                           {"type": "object", "properties": {
