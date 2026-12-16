@@ -256,7 +256,9 @@ def sandbox_block(ws: Path) -> dict:
         return {k: None for k in SANDBOX_KEYS}
     env = {"PYTHONUNBUFFERED": "1"}
     if SANDBOX_NET == "packages":
-        no = "localhost,127.0.0.1"
+        # Hermes hands these values to its docker client too (to forward them into the container): the
+        # client itself then honours HTTPS_PROXY for the daemon, so the daemon must be excluded here
+        no = "localhost,127.0.0.1,hermes-sandbox"
         env.update({"HTTP_PROXY": EGRESS_PROXY, "HTTPS_PROXY": EGRESS_PROXY, "http_proxy": EGRESS_PROXY,
                     "https_proxy": EGRESS_PROXY, "NO_PROXY": no, "no_proxy": no})
     return {"terminal.backend": "docker", "terminal.docker_image": SANDBOX_IMAGE,

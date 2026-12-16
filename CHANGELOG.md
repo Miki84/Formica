@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.13.5
+- Behoben: Mit eingeschränktem Internet („nur Paketquellen“) startete kein Arbeitscontainer. Docker brach mit Code 125 ab, ohne Meldung im Log.
+  - Ursache: Hermes reicht die Proxy-Einstellungen des Arbeitscontainers auch an seinen Docker-Befehl weiter. Der schickte dadurch die Verbindung zum Docker-Dienst der Arbeitscontainer über den Egress-Filter, und der lehnt interne Ziele ab.
+  - Der Docker-Dienst ist jetzt vom Proxy ausgenommen.
+
 ## 0.13.4
 - Arbeitscontainer: Formica übergibt dem Docker-Dienst der Arbeitscontainer auch das kleine Image `hello-world`. Damit prüft Hermes vor jedem Containerstart den Docker-Dienst. Ohne das Image versuchte er es jedes Mal aus dem Internet zu laden, was mit gesperrtem Netz scheitert und den Start verzögert.
 
