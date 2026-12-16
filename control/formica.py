@@ -1062,7 +1062,9 @@ def split_groups(text: str) -> list[str]:
 
 # Open Terminal: package sources it may reach with internet "packages" (everything else, the LAN included, is blocked)
 TERMINAL_PACKAGE_DOMAINS = ("pypi.org,files.pythonhosted.org,registry.npmjs.org,deb.debian.org,"
-                            "security.debian.org,github.com,codeload.github.com,objects.githubusercontent.com")
+                            "security.debian.org,github.com,codeload.github.com,objects.githubusercontent.com,"
+                            # downloads of GitHub releases (since 2025 no longer objects.githubusercontent.com)
+                            "release-assets.githubusercontent.com")
 
 
 def terminal_groups(cfg: dict) -> list[str]:

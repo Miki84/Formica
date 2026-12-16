@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.14.6
+- Paketquellen („Internet: nur Paketquellen“): `release-assets.githubusercontent.com` ist erlaubt. Von dort lädt GitHub Release-Dateien inzwischen herunter, zum Beispiel Python-Pakete, die Hermes für Plugins braucht. Bisher scheiterten solche Downloads mit „tunnel error“.
+
 ## 0.14.5
 - Die eigentliche Ursache für Hermes ohne Hindsight: Formica installierte das Hindsight-Plugin ohne Rückfrage-Terminal. Hermes überspringt dann stillschweigend die Python-Pakete des Plugins.
   - „Hermes einrichten“ installiert das Plugin jetzt mit `--yes-deps`.
