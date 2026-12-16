@@ -357,9 +357,9 @@ def prefetch_tools(svc: str, token: str) -> None:
 
 def connected_text(svc: str) -> str:
     n = NAMES[svc]
-    return (f"{n} ist für diesen Benutzer verbunden. Diese Sitzung kennt die {n}-Werkzeuge aber noch nicht, weil sie "
-            "vor der Anmeldung begonnen hat. Bitte den Benutzer, einen NEUEN Chat zu beginnen und die Frage dort "
-            "noch einmal zu stellen; dann stehen die Werkzeuge bereit.")
+    return (f"{n} ist für diesen Benutzer verbunden; die {n}-Werkzeuge werden gerade nachgeladen. Rufe jetzt "
+            f"direkt das passende {n}-Werkzeug auf (nicht dieses). Ist es noch nicht verfügbar, bitte den Benutzer, "
+            "die Frage einfach noch einmal zu stellen.")
 
 
 def local_answer(svc: str, msg: dict) -> dict | None:
@@ -410,8 +410,16 @@ def handle_mcp(h, svc: str, method: str) -> None:
     token = access_token(svc, profile)
     if token and isinstance(msg, dict) and msg.get("method") == "tools/call" and \
             (msg.get("params") or {}).get("name") == f"{svc}_verbinden":
-        return send(200, json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "result": {
-            "content": [{"type": "text", "text": connected_text(svc)}]}}, ensure_ascii=False).encode())
+        # Hermes keeps one MCP connection per server for the whole gateway, with the tool list of its start:
+        # a list_changed notification (in the SSE answer to this call) makes it fetch the real tools now
+        res = json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "result": {
+            "content": [{"type": "text", "text": connected_text(svc)}]}}, ensure_ascii=False)
+        if "text/event-stream" in (h.headers.get("Accept") or ""):
+            note = json.dumps({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+            body = f"event: message\ndata: {note}\n\nevent: message\ndata: {res}\n\n".encode()
+            log(f"{NAMES[svc]}: Werkzeugliste für {profile} neu angestoßen")
+            return send(200, body, "text/event-stream", {"Cache-Control": "no-cache"})
+        return send(200, res.encode())
     if token:
         up = urllib.parse.urlsplit(CONN[svc]["upstream"])
         conn = http.client.HTTPConnection(up.hostname, up.port or 80, timeout=600)

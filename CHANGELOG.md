@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.14.8
+- Hermes mit DocuWare/Microsoft 365: Hermes hält pro Dienst eine Verbindung für den ganzen Hermes-Dienst und kennt nur die Werkzeuge vom Zeitpunkt seines Starts. Ein neuer Chat half deshalb nicht, wenn sich jemand erst danach erstmals verbunden hatte.
+  - Ruft Hermes nach der Anmeldung den Platzhalter „…_verbinden“ auf, schickt die Bridge jetzt die MCP-Meldung `tools/list_changed`. Hermes lädt die echten Werkzeuge daraufhin sofort nach, ohne Neustart und ohne neuen Chat.
+
 ## 0.14.7
 - Sicherheit → Internet für Hermes: neuer Knopf **„Zuletzt gesperrte Adressen“**. Er zeigt, was der Egress-Filter in den letzten 72 Stunden abgewiesen hat (ohne Adressen im Firmennetz und ohne bereits erlaubte), mit Anzahl der Versuche. „Freigeben“ trägt die Domain oder ihre Hauptdomain in die Liste der zusätzlichen Domains ein. Gilt für Hermes und seine Arbeitscontainer.
 
