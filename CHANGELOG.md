@@ -1,5 +1,11 @@
 # Änderungen
 
+## 0.14.5
+- Die eigentliche Ursache für Hermes ohne Hindsight: Formica installierte das Hindsight-Plugin ohne Rückfrage-Terminal. Hermes überspringt dann stillschweigend die Python-Pakete des Plugins.
+  - „Hermes einrichten“ installiert das Plugin jetzt mit `--yes-deps`.
+  - Bestehende Installationen ohne Pakete werden einmal neu installiert, mit freiem Internet. Hermes legt die Pakete dauerhaft unter `/opt/data/installs` ab.
+  - Der Reparaturschritt aus 0.14.4 entfällt dafür.
+
 ## 0.14.4
 - Korrektur zu 0.14.3: Der Weg über `PYTHONPATH` wirkt nicht, weil Hermes seine Python-Umgebung abschottet und die Variable verwirft. Er ist wieder entfernt.
 - Stattdessen führt „Hermes einrichten“ (mit freiem Internet) vor jedem Start von Hermes dessen eigene Reparatur `hermes pm repair` aus. Hermes legt die Plugin-Pakete, etwa für Hindsight, damit dauerhaft unter `/opt/data/installs` ab und findet sie beim Start fertig vor. Das Ergebnis steht im Protokoll von „Hermes einrichten“.

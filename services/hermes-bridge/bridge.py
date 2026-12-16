@@ -1012,33 +1012,26 @@ def hindsight_off(pdir: Path) -> None:
         yaml_update(pdir / "config.yaml", {"memory.provider": None})
 
 
-def plugin_deps_repair() -> None:
-    """Python packages of plugins (Hindsight): Hermes keeps them in PM generations under
-    /opt/data/installs and rebuilds them at start, which needs PyPI. This step has free internet and runs
-    Hermes' own repair before Hermes starts, so Hermes finds a current generation and need not fetch."""
-    if not Path(HERMES_BIN).exists():
-        return
-    try:
-        r = subprocess.run([HERMES_BIN, "pm", "repair"], stdin=subprocess.DEVNULL, capture_output=True, text=True,
-                           timeout=900, env={**os.environ, "HERMES_HOME": str(HOME)})
-        out = (r.stdout + r.stderr).strip().splitlines()
-        log(f"Plugin-Pakete (hermes pm repair): Code {r.returncode}: " + " | ".join(out[-4:])[-400:])
-    except (OSError, subprocess.SubprocessError) as e:
-        log(f"Plugin-Pakete (hermes pm repair): {e}")
-
-
 def install_hindsight_plugin() -> None:
-    """Hindsight is a plugin from the Hermes catalog; installed once into the data volume."""
-    if (HOME / "plugins" / "hindsight").is_dir():
+    """Hindsight is a plugin from the Hermes catalog; installed into the data volume, WITH its Python
+    packages (--yes-deps: without it a non-interactive install silently skips them, and Hermes then
+    reports "dependencies missing"). Hermes keeps the packages in /opt/data/installs; this step has free
+    internet, Hermes behind the restricted network could not fetch them."""
+    marker = STATE / "hindsight-plugin.json"
+    if (HOME / "plugins" / "hindsight").is_dir() and read_json(marker, {}).get("deps"):
         return
     if not Path(HERMES_BIN).exists():
         log("Hindsight-Plugin: hermes nicht gefunden")
         return
+    force = ["--force"] if (HOME / "plugins" / "hindsight").is_dir() else []
     try:
-        r = subprocess.run([HERMES_BIN, "plugins", "install", "hindsight", "--enable"], stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=900,
+        r = subprocess.run([HERMES_BIN, "plugins", "install", "hindsight", "--enable", "--yes-deps", *force],
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=900,
                            env={**os.environ, "HERMES_HOME": str(HOME), "HERMES_DOCKER_EXEC_AS_ROOT": "1"})
         log(f"Hindsight-Plugin installiert (Code {r.returncode}) {(r.stdout + r.stderr)[-300:].strip()}")
+        if r.returncode == 0:
+            STATE.mkdir(parents=True, exist_ok=True)
+            write_json(marker, {"deps": True, "time": int(time.time())})
     except (OSError, subprocess.SubprocessError) as e:
         log(f"Hindsight-Plugin: {e}")
 
@@ -1067,7 +1060,6 @@ def init() -> None:
     STATE.mkdir(parents=True, exist_ok=True)
     if HINDSIGHT_URL:
         install_hindsight_plugin()
-        plugin_deps_repair()
         hindsight_profile(HOME)
     else:
         hindsight_off(HOME)
