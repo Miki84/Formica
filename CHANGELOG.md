@@ -1,5 +1,18 @@
 # Änderungen
 
+## 0.13.0
+- **Hermes: eigener Arbeitscontainer je Benutzer** (Hermes-Karte → „Terminal, Code, Dateien“ → „eigener Arbeitscontainer je Benutzer“): Shell, Code-Ausführung und Dateiwerkzeuge von Hermes laufen für jeden Benutzer in einem eigenen Container.
+  - Die Container laufen in einem eigenen Docker-Dienst von Formica (`hermes-sandbox`, Docker-in-Docker), nicht im Docker des Servers.
+  - Jeder Container sieht nur den Arbeitsordner seines Benutzers, nicht die Ordner anderer und nicht die Daten von Hermes (Schlüssel, Gedächtnis, Profile).
+  - Die Container laufen ohne Linux-Capabilities, ohne Rechteausweitung und mit Grenzen für Arbeitsspeicher und CPU je Benutzer.
+  - Internet wie unter Sicherheit eingestellt: frei, nur Paketquellen über den Filter, oder gesperrt (dann ganz ohne Netz).
+  - Dateien, die Hermes im Container erzeugt (`/workspace/…`), kommen wie bisher als Download in den Chat.
+  - Formica lädt das Image der Arbeitscontainer selbst und übergibt es dem Docker-Dienst, der deshalb kein Internet braucht.
+  - Unbenutzte Container hält Formica nach einstellbarer Zeit an (Standard 2 Stunden). Beim nächsten Befehl starten sie wieder, Dateien und installierte Pakete bleiben.
+  - Damit lässt sich „Terminal, Code, Dateien“ auch für alle Benutzer freigeben.
+  - Standardmäßig aus.
+  - Hinweis: Der Docker-Dienst der Arbeitscontainer läuft privilegiert. Ein Ausbruch erfordert aber erst einen Ausbruch aus dem Arbeitscontainer.
+
 ## 0.12.3
 - OpenUI (Interaktive Antworten): Formica ergänzt die Anweisungen des Werkzeugs. Hat das Modell eine interaktive Ansicht erzeugt, schreibt es deren Inhalt nicht noch einmal als Text darunter, sondern nur ein, zwei Sätze und Links wie den Excel-Download. Bisher kamen Tabellen und Zahlen oft doppelt. Wird beim nächsten „Übernehmen“ in Open WebUI aktualisiert.
 

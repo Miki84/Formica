@@ -119,7 +119,9 @@ IMAGES = {
     "images": "ghcr.io/leejet/stable-diffusion.cpp:master-vulkan",
     "images-model": "curlimages/curl:latest",
     "hermes": "nousresearch/hermes-agent:latest",
-    "hermes-bridge-slim": "python:3.12-slim",  # bridge without a local Hermes (mode connect)
+    "hermes-bridge-slim": "python:3.12-slim",
+    # own Docker daemon for the users' work containers of Hermes (terminal backend docker), not the server's
+    "hermes-sandbox": "docker:28-dind",  # bridge without a local Hermes (mode connect)
     "docpreview": "gotenberg/gotenberg:8",
     "m365": "formica-m365:local",
     "m365read": "python:3.12-slim",
@@ -508,7 +510,11 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 "images": {"mode": "backend", "api": "openai", "model": "sd15", "size": "", "url": "", "key": "",
                            "ext_model": "", "workflow": "", "nodes": "", "backend_info": {}},
                 "hermes": {"images": "formica", "preview": True, "mode": "deploy", "users": "per_user", "model": "", "context": "", "name": "Hermes",
-                           "terminal": "admins", "url": "", "key": "", "mapping": "", "fallback": "deny"},
+                           "terminal": "admins", "url": "", "key": "", "mapping": "", "fallback": "deny",
+                           # off = shell/code/files run in the Hermes container (only for trusted users);
+                           # container = one work container per user in Formica's own Docker daemon
+                           "sandbox": "off", "sandbox_image": SANDBOX_IMAGE, "sandbox_memory": 4,
+                           "sandbox_cpus": 2, "sandbox_idle_hours": 2},
                 "hindsight": {"mode": "deploy", "model": "", "reranker": "local", "url": "", "key": ""},
                 "genui": {"source": "local", "default_on": True},
                 # workflows with an MCP Server Trigger, offered as tools in the chat: name, url, key, groups
@@ -1228,6 +1234,7 @@ def image_api(cfg: dict) -> tuple[str, str, str] | None:
 
 
 HERMES_NET = "hermes"  # internal network (no way out) of Hermes when its internet is restricted
+SANDBOX_IMAGE = "nousresearch/hermes-sandbox:desktop"  # Hermes' default: shell, Python, Node, browser inside
 RELAY_PORT = 9101       # Caddy passes Hermes' upstreams outside Formica on from here on
 
 
@@ -1280,6 +1287,13 @@ def egress_domains(cfg: dict) -> str:
     return ",".join([*TERMINAL_PACKAGE_DOMAINS.split(","), *extra])
 
 
+def hermes_sandbox(cfg: dict) -> bool:
+    """One work container per Hermes user (own Docker daemon), only with Formica's own Hermes."""
+    hm = solution_conf(cfg, "hermes")
+    return bool(hm["enabled"] and hm["settings"].get("mode", "deploy") == "deploy"
+                and hm["settings"].get("sandbox") == "container")
+
+
 def hermes_services(cfg: dict, active: list) -> dict:
     """Hermes Agent (official image, one gateway for all profiles), its one-shot setup and
     the bridge from Open WebUI (one profile per user)."""
@@ -1324,10 +1338,34 @@ def hermes_services(cfg: dict, active: list) -> dict:
                             .hexdigest()[:16]},
             "depends_on": deps,
             "volumes": ["hermes_data:/opt/data"], "networks": [HERMES_NET] if restricted else ["formica"]}
+        if hermes_sandbox(cfg):
+            # shell, code and file tools of every profile run in its own container in this daemon. Its data
+            # volume is Hermes' at the same path, so the bind mounts Hermes asks for (the profile's
+            # workspace) are valid there; nothing else of Hermes is visible in a work container.
+            out["hermes-sandbox"] = {
+                "image": IMAGES["hermes-sandbox"], "restart": "unless-stopped", "privileged": True,
+                "hostname": "hermes-sandbox",
+                "environment": {"DOCKER_TLS_CERTDIR": "/certs", "DOCKER_TLS_SAN": "DNS:hermes-sandbox"},
+                "volumes": ["hermes_sandbox_lib:/var/lib/docker", "hermes_sandbox_certs:/certs",
+                            "hermes_data:/opt/data"],
+                "networks": [HERMES_NET] if restricted else ["formica"]}
+            out["hermes"]["environment"].update({
+                "DOCKER_HOST": "tcp://hermes-sandbox:2376", "DOCKER_TLS_VERIFY": "1",
+                "DOCKER_CERT_PATH": "/certs/client",
+                "TMPDIR": "/opt/data/tmp"})  # temporary mounts (skills copy) must be visible to the daemon too
+            out["hermes"]["volumes"].append("hermes_sandbox_certs:/certs:ro")
+            out["hermes"]["depends_on"]["hermes-sandbox"] = {"condition": "service_started"}
+            hs_ = solution_conf(cfg, "hermes")["settings"]
+            env.update({"HB_SANDBOX": "container", "HB_SANDBOX_IMAGE": hs_.get("sandbox_image") or SANDBOX_IMAGE,
+                        "HB_SANDBOX_MEMORY": str(int(float(hs_.get("sandbox_memory") or 4) * 1024)),
+                        "HB_SANDBOX_CPUS": str(hs_.get("sandbox_cpus") or 2),
+                        "HB_SANDBOX_NET": restricted or "all"})
+            out["hermes"]["environment"]["FORMICA_INIT"] = hashlib.sha256(
+                json.dumps(env, sort_keys=True).encode()).hexdigest()[:16]
         if restricted == "packages":
             # shell, pip, npm, git of Hermes' tools: only through the allow-list proxy
             px = "http://hermes-egress:3128"
-            no = "localhost,127.0.0.1,hermes,hermes-bridge,caddy,searxng,hindsight,images,docpreview"
+            no = "localhost,127.0.0.1,hermes,hermes-bridge,caddy,searxng,hindsight,images,docpreview,hermes-sandbox"
             out["hermes"]["environment"].update({k: px for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")})
             out["hermes"]["environment"].update({"NO_PROXY": no, "no_proxy": no})
             out["hermes-egress"] = {
@@ -1873,7 +1911,7 @@ def render_compose(cfg: dict) -> dict:
         "volumes": {v: {} for v in ("caddy_data", "caddy_config", "openwebui_data", "postgres_data",
                                     "qdrant_data", "embeddings_models", "whisper_models", "n8n_data", "terminal_home",
                                     "files_data", "images_models", "hermes_data", "hindsight_db",
-                                    "hindsight_cache",
+                                    "hindsight_cache", "hermes_sandbox_lib", "hermes_sandbox_certs",
                                     *custom_vols)},
         "networks": {"formica": {}, **({HERMES_NET: {"internal": True}} if any(
             HERMES_NET in (sv.get("networks") or []) for sv in services.values()) else {})},
@@ -2085,6 +2123,8 @@ def apply_stack(pull: bool = False) -> bool:
         steps.append(groups_sync)
     if user_sso(cfg):
         steps.append(user_names_fix)
+    if hermes_sandbox(cfg):
+        steps.append(sandbox_image_sync)
     if pull and cfg["cleanup"].get("auto", True):  # the containers run on the new images now
         steps.append(cleanup_step)
     if pull:  # freshly pulled: compare again
@@ -2870,7 +2910,8 @@ def skills_sync(log) -> bool:
 
 BACKUPS = HOME / "backups"
 # re-downloadable on the next start: not worth the space
-BACKUP_SKIP = {"embeddings_models", "whisper_models", "images_models", "hindsight_cache", "caddy_config"}
+BACKUP_SKIP = {"embeddings_models", "whisper_models", "images_models", "hindsight_cache", "caddy_config",
+               "hermes_sandbox_lib", "hermes_sandbox_certs"}  # work containers: their files are in hermes_data
 HELPER = "alpine:3"  # tar inside the volumes
 RCLONE = "rclone/rclone:latest"
 VOLUME_LABEL = {"postgres_data": "Open WebUI (Benutzer, Chats)", "openwebui_data": "Open WebUI (Dateien, Uploads)",
@@ -3768,6 +3809,10 @@ def cleanup_watch() -> None:
         try:
             cfg = load_config()
             audit_prune(cfg)
+            try:
+                sandbox_idle_stop(cfg)
+            except Exception as e:  # noqa: BLE001
+                log(f"Arbeitscontainer: {e}")
             auto = cfg["cleanup"].get("auto", True)
             new_version = (CLEANUP_MARK.read_text().strip() if CLEANUP_MARK.exists() else "") != version()
             d = disk_state()
@@ -3782,6 +3827,84 @@ def cleanup_watch() -> None:
         except Exception as e:  # noqa: BLE001 - try again next round
             log(f"Aufräumen: {e}")
         time.sleep(600)
+
+
+def sandbox_exec(*args, timeout: int = 60, stdin=None) -> tuple[int, str]:
+    """A docker command in Formica's own Docker daemon for Hermes' work containers."""
+    try:
+        p = subprocess.run(compose_cmd("exec", "-T", "hermes-sandbox", "docker", *args), stdin=stdin,
+                           capture_output=True, text=stdin is None, timeout=timeout)
+    except (OSError, subprocess.SubprocessError) as e:
+        return 124, str(e)
+    out = p.stdout if isinstance(p.stdout, str) else (p.stdout or b"").decode(errors="replace")
+    err = p.stderr if isinstance(p.stderr, str) else (p.stderr or b"").decode(errors="replace")
+    return p.returncode, (out + err).strip()
+
+
+def sandbox_image_sync(log) -> bool:
+    """The image of the work containers into the sandbox daemon: pulled by the server's Docker and
+    loaded there, so the daemon needs no way out (Hermes' restricted network)."""
+    cfg = load_config()
+    if not hermes_sandbox(cfg):
+        return True
+    img = solution_conf(cfg, "hermes")["settings"].get("sandbox_image") or SANDBOX_IMAGE
+    for _ in range(40):
+        if sandbox_exec("info", "--format", "{{.ServerVersion}}", timeout=30)[0] == 0:
+            break
+        time.sleep(3)
+    else:
+        log("Arbeitscontainer: der Docker-Dienst für die Arbeitscontainer startet nicht (Logs > hermes-sandbox)")
+        return False
+    # Hermes runs as an ordinary user: it must be able to read the client key the daemon generated
+    try:
+        subprocess.run(compose_cmd("exec", "-T", "hermes-sandbox", "chmod", "0444", "/certs/client/key.pem"),
+                       capture_output=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    if sandbox_exec("image", "inspect", "--format", "{{.Id}}", img)[0] == 0:
+        log(f"Arbeitscontainer: Image {img} vorhanden")
+        return True
+    if run(["docker", "image", "inspect", img], timeout=30)[0] != 0:
+        log(f"Arbeitscontainer: lade Image {img} (einmalig, kann einige Minuten dauern)")
+        code, out = run(["docker", "pull", "-q", img], timeout=1800)
+        if code != 0:
+            log(f"Arbeitscontainer: Image nicht ladbar: {out.strip()[-300:]}")
+            return False
+    log("Arbeitscontainer: übergebe das Image an den Docker-Dienst der Arbeitscontainer")
+    save = subprocess.Popen(["docker", "save", img], stdout=subprocess.PIPE)
+    try:
+        code, out = sandbox_exec("load", "-q", timeout=1800, stdin=save.stdout)
+    finally:
+        save.stdout.close()
+        save.wait(timeout=60)
+    if code != 0 or save.returncode != 0:
+        log(f"Arbeitscontainer: Übergabe fehlgeschlagen: {out[-300:]}")
+        return False
+    log(f"Arbeitscontainer: Image {img} bereit")
+    return True
+
+
+def sandbox_idle_stop(cfg: dict) -> None:
+    """Stops work containers nobody used for a while (they start again on the next command, files and
+    installed packages stay; only running background processes end)."""
+    if not hermes_sandbox(cfg):
+        return
+    hours = float(solution_conf(cfg, "hermes")["settings"].get("sandbox_idle_hours") or 0)
+    if hours <= 0:
+        return
+    code, out = sandbox_exec("ps", "-q", "--no-trunc", "--filter", "label=hermes-agent=1", timeout=30)
+    if code != 0 or not out.strip():
+        return
+    running = set(out.split())
+    code, out = sandbox_exec("events", "--since", f"{int(hours * 60)}m", "--until", "0s", "--filter", "type=container",
+                             "--filter", "event=exec_start", "--filter", "event=start",
+                             "--filter", "label=hermes-agent=1", "--format", "{{.Actor.ID}}", timeout=60)
+    if code != 0:
+        return
+    used = {ln.strip() for ln in out.splitlines() if ln.strip()}
+    for cid in sorted(running - used):
+        if sandbox_exec("stop", "-t", "10", cid, timeout=60)[0] == 0:
+            log(f"Arbeitscontainer {cid[:12]} angehalten (seit {hours:g} h unbenutzt)")
 
 
 NAME_RE = re.compile(r"^\s*([^,@]+?)\s*,\s*([^,@]+?)\s*$")
@@ -4554,6 +4677,22 @@ class Handler(BaseHTTPRequestHandler):
                             st["users"] = ds["users"]
                         if ds.get("terminal") in ("admins", "all", "none"):
                             st["terminal"] = ds["terminal"]
+                        if ds.get("sandbox") in ("off", "container"):
+                            st["sandbox"] = ds["sandbox"]
+                        if "sandbox_image" in ds:
+                            v = str(ds["sandbox_image"]).strip() or SANDBOX_IMAGE
+                            if not re.match(r"^[a-z0-9][\w./:@-]*$", v, re.I):
+                                return self._json(400, {"error": "Image der Arbeitscontainer: z. B. nousresearch/hermes-sandbox:desktop"})
+                            st["sandbox_image"] = v
+                        for k, lo, hi in (("sandbox_memory", 0.5, 256), ("sandbox_cpus", 0.5, 64), ("sandbox_idle_hours", 0, 720)):
+                            if k in ds:
+                                try:
+                                    v = float(ds[k])
+                                except (TypeError, ValueError):
+                                    return self._json(400, {"error": "Arbeitscontainer: RAM, CPU-Kerne und Stunden als Zahl"})
+                                if not lo <= v <= hi:
+                                    return self._json(400, {"error": f"Arbeitscontainer: Wert {v:g} außerhalb {lo:g} bis {hi:g}"})
+                                st[k] = v
                         if ds.get("images") in ("formica", "own"):
                             st["images"] = ds["images"]
                         if "preview" in ds:

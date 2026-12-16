@@ -56,6 +56,14 @@ MODEL_NAME = ENV("HB_MODEL_NAME") or "Hermes"
 HERMES_URL = (ENV("HB_HERMES_URL") or "http://hermes:8642").rstrip("/")
 HERMES_KEY = ENV("HB_HERMES_KEY") or ""
 TERMINAL = ENV("HB_TERMINAL") or "admins"  # admins | all | none
+# container: shell, code and file tools of each profile run in its own work container (Hermes' terminal
+# backend docker, in Formica's own Docker daemon); the profile's workspace is mounted at /workspace
+SANDBOX = ENV("HB_SANDBOX") == "container"
+SANDBOX_IMAGE = ENV("HB_SANDBOX_IMAGE") or "nousresearch/hermes-sandbox:desktop"
+SANDBOX_MEMORY = int(ENV("HB_SANDBOX_MEMORY") or 4096)   # MB
+SANDBOX_CPUS = float(ENV("HB_SANDBOX_CPUS") or 2)
+SANDBOX_NET = ENV("HB_SANDBOX_NET") or "all"            # all | packages (through the proxy) | none
+EGRESS_PROXY = "http://hermes-egress:3128"
 FALLBACK = ENV("HB_FALLBACK") or "deny"  # connect + per_user, unmapped users: deny | shared
 LLM_URL = (ENV("HB_LLM_URL") or "").rstrip("/")
 LLM_KEY = ENV("HB_LLM_KEY") or ""
@@ -235,13 +243,38 @@ def image_setup(pdir: Path) -> None:
         mark.unlink()
 
 
+SANDBOX_KEYS = ("terminal.backend", "terminal.docker_image", "terminal.docker_volumes", "terminal.docker_extra_args",
+                "terminal.docker_env", "terminal.docker_network", "terminal.container_cpu",
+                "terminal.container_memory", "terminal.container_persistent")
+
+
+def sandbox_block(ws: Path) -> dict:
+    """Hermes' docker backend for one profile: its own container (Hermes keys it by profile), only its
+    workspace mounted. The daemon's containers share its network (DNS of the compose network works only
+    there); with the restricted network that is Hermes' internal one, so the only way out is the proxy."""
+    if not SANDBOX:
+        return {k: None for k in SANDBOX_KEYS}
+    env = {"PYTHONUNBUFFERED": "1"}
+    if SANDBOX_NET == "packages":
+        no = "localhost,127.0.0.1"
+        env.update({"HTTP_PROXY": EGRESS_PROXY, "HTTPS_PROXY": EGRESS_PROXY, "http_proxy": EGRESS_PROXY,
+                    "https_proxy": EGRESS_PROXY, "NO_PROXY": no, "no_proxy": no})
+    return {"terminal.backend": "docker", "terminal.docker_image": SANDBOX_IMAGE,
+            "terminal.docker_volumes": [f"{ws}:/workspace"],
+            "terminal.docker_extra_args": [] if SANDBOX_NET == "none" else ["--network=host"],
+            "terminal.docker_network": SANDBOX_NET != "none", "terminal.docker_env": env,
+            "terminal.container_cpu": SANDBOX_CPUS, "terminal.container_memory": SANDBOX_MEMORY,
+            "terminal.container_persistent": True}
+
+
 def policy_block(profile_dir: Path, role: str) -> dict:
     full = TERMINAL == "all" or (TERMINAL == "admins" and role == "admin")
     ws = profile_dir / "workspace"
     ws.mkdir(parents=True, exist_ok=True)
     # home_mode profile: git/ssh/CLI logins of tool calls live in the profile, not in a shared HOME
-    return {"agent.disabled_toolsets": None if full else list(RISKY_TOOLSETS), "terminal.cwd": str(ws),
-            "terminal.home_mode": "profile"}
+    return {"agent.disabled_toolsets": None if full else list(RISKY_TOOLSETS),
+            "terminal.cwd": "/workspace" if SANDBOX else str(ws),
+            "terminal.home_mode": "profile", **sandbox_block(ws)}
 
 
 def own_memory_bank(pdir: Path, name: str) -> None:
@@ -512,8 +545,16 @@ def media_unsign(tok: str) -> str:
     return real if KEY and hmac.compare_digest(mac.encode(), want.encode()) else ""
 
 
+def sandbox_path(raw: str, prefix: str) -> str:
+    """A path inside the profile's work container (/workspace/...) -> the same file in Hermes' data."""
+    if SANDBOX and (raw == "/workspace" or raw.startswith("/workspace/")):
+        root = HOME / "profiles" / prefix[3:] if prefix.startswith("/p/") else HOME
+        return str(root / "workspace") + raw[len("/workspace"):]
+    return raw
+
+
 def media_link(raw: str, prefix: str, quiet: bool = False) -> str | None:
-    path = Path(raw.rstrip(".,;:!?"))
+    path = Path(sandbox_path(raw.rstrip(".,;:!?"), prefix))
     if quiet and not path.is_file():
         return None  # a folder or a path that is only mentioned: stays text
     if not media_ok(path, prefix):
@@ -880,6 +921,14 @@ def init() -> None:
                             "API_SERVER_KEY": HERMES_KEY, "SEARXNG_URL": SEARXNG or None})
     yaml_update(HOME / "config.yaml", {**model_block(), "gateway.multiplex_profiles": True})
     image_setup(HOME)
+    if not PER_USER:  # one shared profile: the default one gets the work container
+        (HOME / "workspace").mkdir(parents=True, exist_ok=True)
+        yaml_update(HOME / "config.yaml", {"terminal.cwd": "/workspace" if SANDBOX else None,
+                                           **sandbox_block(HOME / "workspace")})
+    if SANDBOX:  # Hermes' temporary mounts (TMPDIR) must lie in the volume the work containers' daemon sees
+        (HOME / "tmp").mkdir(parents=True, exist_ok=True)
+        if os.geteuid() == 0:
+            os.chown(HOME / "tmp", HERMES_UID, HERMES_UID)
     users = read_json(USERS, {})
     STATE.mkdir(parents=True, exist_ok=True)
     if HINDSIGHT_URL:

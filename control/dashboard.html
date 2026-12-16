@@ -1093,6 +1093,7 @@ async function loadSolutions() {
         <input type="text" data-hm="context" value="${esc(st.context || "")}" placeholder="Kontext (optional)" style="max-width:150px" title="Kontextlänge des Modells in Tokens; leer = Hermes ermittelt sie">
         <span class="small muted">Terminal, Code, Dateien</span>
         <select data-hm="terminal"><option value="admins"${(st.terminal || "admins") === "admins" ? " selected" : ""}>nur Admins</option><option value="all"${st.terminal === "all" ? " selected" : ""}>alle Benutzer</option><option value="none"${st.terminal === "none" ? " selected" : ""}>niemand</option></select>
+        <select data-hm="sandbox" class="hm-deploy" title="Wo Shell, Code und Dateiwerkzeuge laufen"><option value="off"${st.sandbox !== "container" ? " selected" : ""}>im Hermes-Container (gemeinsam)</option><option value="container"${st.sandbox === "container" ? " selected" : ""}>eigener Arbeitscontainer je Benutzer</option></select>
         <span class="small muted">Bilder</span>
         <select data-hm="images"><option value="formica"${(st.images || "formica") === "formica" ? " selected" : ""}>wie „Bilder erzeugen“ in Formica</option><option value="own"${st.images === "own" ? " selected" : ""}>eigene Einstellung in Hermes</option></select>
         <span class="small muted">Dokumentvorschau</span>
@@ -1101,6 +1102,12 @@ async function loadSolutions() {
         <input type="text" data-hm="url" value="${esc(st.url || "")}" placeholder="http://mikiai:8642/v1" style="max-width:240px">
         <input type="password" data-hm="key" placeholder="${st.key_set ? "Key gespeichert" : "API_SERVER_KEY"}" style="max-width:200px">
         <select data-hm="fallback" class="hm-peruser" title="Benutzer ohne Eintrag unten"><option value="deny"${st.fallback !== "shared" ? " selected" : ""}>nicht zugeordnete: ablehnen</option><option value="shared"${st.fallback === "shared" ? " selected" : ""}>nicht zugeordnete: Standardprofil</option></select></div>
+      <div class="opts hm-deploy"><span class="small muted">Arbeitscontainer</span>
+        <input type="text" data-hm="sandbox_image" value="${esc(st.sandbox_image || "nousresearch/hermes-sandbox:desktop")}" style="min-width:280px" title="Image der Arbeitscontainer">
+        <input type="number" data-hm="sandbox_memory" min="1" max="256" step="0.5" style="max-width:80px" value="${esc(String(st.sandbox_memory ?? 4))}"><span class="small muted">GB RAM</span>
+        <input type="number" data-hm="sandbox_cpus" min="0.5" max="64" step="0.5" style="max-width:80px" value="${esc(String(st.sandbox_cpus ?? 2))}"><span class="small muted">CPU-Kerne je Benutzer</span>
+        <input type="number" data-hm="sandbox_idle_hours" min="0" max="720" step="0.5" style="max-width:80px" value="${esc(String(st.sandbox_idle_hours ?? 2))}"><span class="small muted">h bis zum Anhalten (0 = nie)</span></div>
+      <p class="hint hm-deploy">Mit <b>eigenem Arbeitscontainer je Benutzer</b> laufen Shell, Code und Dateiwerkzeuge von Hermes für jeden Benutzer in einem eigenen Container, in einem eigenen Docker-Dienst von Formica (nicht im Docker des Servers). Jeder sieht nur seinen Arbeitsordner, nicht den der anderen und nicht die Daten von Hermes; Internet wie unter Sicherheit eingestellt. Dann lässt sich „Terminal, Code, Dateien“ auch für alle Benutzer freigeben. Unbenutzte Container hält Formica an; beim nächsten Befehl starten sie wieder, Dateien und installierte Pakete bleiben.</p>
       <div class="hm-connect hm-peruser" style="margin-top:6px"><textarea data-hm="mapping" rows="3" style="width:100%;font-family:monospace;font-size:12px" placeholder="Zuordnung je Zeile: name@firma.de = profilname:API_SERVER_KEY des Profils">${esc(st.mapping || "")}</textarea></div>
       <div class="opts"><button class="btn small" onclick="solHermes()">Speichern</button>${x.enabled && st.mode !== "connect" && st.users !== "shared" ? `<button class="btn small" onclick="hermesProfiles()">Benutzerprofile anzeigen</button>` : ""}</div>
       <div id="hm-profiles"></div>
