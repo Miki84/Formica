@@ -1353,7 +1353,9 @@ def hermes_services(cfg: dict, active: list) -> dict:
             out["hermes"]["environment"].update({
                 "DOCKER_HOST": "tcp://hermes-sandbox:2376", "DOCKER_TLS_VERIFY": "1",
                 "DOCKER_CERT_PATH": "/certs/client",
-                "TMPDIR": "/opt/data/tmp"})  # temporary mounts (skills copy) must be visible to the daemon too
+                "TMPDIR": "/opt/data/tmp",  # temporary mounts (skills copy) must be visible to the daemon too
+                # the image limits Hermes' file tools to /opt/data; with work containers they write /workspace
+                "HERMES_WRITE_SAFE_ROOT": "/opt/data:/workspace"})
             out["hermes"]["volumes"].append("hermes_sandbox_certs:/certs:ro")
             out["hermes"]["depends_on"]["hermes-sandbox"] = {"condition": "service_started"}
             hs_ = solution_conf(cfg, "hermes")["settings"]

@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.13.6
+- Arbeitscontainer: Die Dateiwerkzeuge von Hermes dürfen jetzt in `/workspace` schreiben. Das Hermes-Image erlaubt Schreiben nur unter `/opt/data`, weshalb Hermes auf die Shell ausweichen musste.
+
 ## 0.13.5
 - Behoben: Mit eingeschränktem Internet („nur Paketquellen“) startete kein Arbeitscontainer. Docker brach mit Code 125 ab, ohne Meldung im Log.
   - Ursache: Hermes reicht die Proxy-Einstellungen des Arbeitscontainers auch an seinen Docker-Befehl weiter. Der schickte dadurch die Verbindung zum Docker-Dienst der Arbeitscontainer über den Egress-Filter, und der lehnt interne Ziele ab.
