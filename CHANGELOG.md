@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.13.4
+- Arbeitscontainer: Formica übergibt dem Docker-Dienst der Arbeitscontainer auch das kleine Image `hello-world`. Damit prüft Hermes vor jedem Containerstart den Docker-Dienst. Ohne das Image versuchte er es jedes Mal aus dem Internet zu laden, was mit gesperrtem Netz scheitert und den Start verzögert.
+
 ## 0.13.3
 - Behoben: Dienste, die Formicas eigenen Code ausführen (Hermes-Bridge, DocuWare, Microsoft-365-Wächter und -Dokumente, Egress-Filter), liefen nach einem Formica-Update mit dem alten Code weiter, bis sich zufällig ihre Einstellungen änderten. Formica erkennt neuen Code jetzt und startet diese Dienste beim „Übernehmen“ neu. Das betraf auch die Korrekturen aus 0.13.2.
 

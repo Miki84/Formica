@@ -3868,11 +3868,19 @@ def sandbox_exec(*args, timeout: int = 60, stdin=None) -> tuple[int, str]:
 
 def sandbox_image_sync(log) -> bool:
     """The image of the work containers into the sandbox daemon: pulled by the server's Docker and
-    loaded there, so the daemon needs no way out (Hermes' restricted network)."""
+    loaded there, so the daemon needs no way out (Hermes' restricted network). Also hello-world: Hermes
+    probes the daemon with it on every container start and would otherwise try to pull it each time."""
     cfg = load_config()
     if not hermes_sandbox(cfg):
         return True
     img = solution_conf(cfg, "hermes")["settings"].get("sandbox_image") or SANDBOX_IMAGE
+    if not sandbox_image_load(img, log):
+        return False
+    sandbox_image_load("hello-world:latest", lambda m: None)  # optional
+    return True
+
+
+def sandbox_image_load(img: str, log) -> bool:
     for _ in range(40):
         if sandbox_exec("info", "--format", "{{.ServerVersion}}", timeout=30)[0] == 0:
             break
