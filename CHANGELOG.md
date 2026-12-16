@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.12.2
+- DocuWare-Karte: neuer Schalter **„in jedem neuen Chat eingeschaltet“**, standardmäßig an, wie bei Microsoft 365. Bisher musste jeder Benutzer DocuWare in jedem Chat selbst einschalten. Bei der App-Registrierung wird DocuWare erst eingeschaltet, wenn die Anmeldung in Open WebUI eingerichtet ist.
+
 ## 0.12.1
 - Anmeldung mit Microsoft: Namen im Format „Nachname, Vorname“ (so liefert Entra oft den Anzeigenamen) stellt Formica in Open WebUI auf „Vorname Nachname“ um. Bisher begrüßte Open WebUI mit „Hallo, Nachname,“. Das gilt für bestehende Benutzer beim „Übernehmen“ und für neue Benutzer spätestens zwei Minuten nach ihrer ersten Anmeldung.
 

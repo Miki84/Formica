@@ -521,7 +521,8 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 # trusted = service account acting on behalf of the users
                 "docuware": {"auth": "oauth", "client_id": "", "client_secret": "",
                              "url": "", "organization": "", "user": "", "password": "", "match": "email",
-                             "ca_pem": "", "insecure": False},
+                             "ca_pem": "", "insecure": False,
+                             "default_on": True},  # switched on in every new chat (else per chat by the user)
                 # an own Entra app (empty: the one of the user sign-in), read-only areas
                 "m365": {"tenant": "", "client_id": "", "client_secret": "",
                          "mail": True, "calendar": True, "files": True,
@@ -1589,6 +1590,11 @@ def render_compose(cfg: dict) -> dict:
     if ms["enabled"] and ms["settings"].get("default_on", True) and m365_state().get("client_info"):
         # Microsoft 365 and its document reader in every new chat; who has not signed in yet is asked to
         tool_ids += [f"server:mcp:{M365_ID}", "server:mcp:m365read"]
+    dw = solution_conf(cfg, "docuware")
+    if dw["enabled"] and dw["settings"].get("default_on", True) and (
+            dw["settings"].get("auth", "oauth") != "oauth"
+            or (docuware_state().get("client_info") and docuware_state().get("key") == docuware_key(cfg))):
+        tool_ids.append(f"server:mcp:{DW_ID}")
     if tool_ids:
         meta["toolIds"] = tool_ids
     if c.get("agentic", True):
@@ -4598,6 +4604,8 @@ class Handler(BaseHTTPRequestHandler):
                             st["password"] = ds["password"]
                         if ds.get("match") in ("email", "name"):
                             st["match"] = ds["match"]
+                        if "default_on" in ds:
+                            st["default_on"] = bool(ds["default_on"])
                         if "insecure" in ds:
                             st["insecure"] = bool(ds["insecure"])
                     if sid == "m365":
