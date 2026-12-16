@@ -553,7 +553,9 @@
         <div class="row"><label class="lbl" for="security.hermes_net">Internet für Hermes</label>
           <div><select id="security.hermes_net"><option value="packages">nur Paketquellen (empfohlen)</option><option value="none">gesperrt</option><option value="all">frei (auch das interne Netz)</option></select>
             <input type="text" id="security.hermes_domains" style="min-width:280px" placeholder="weitere Domains, z. B. git.domain.de">
-            <div class="hint">Hermes läuft dann in einem eigenen Netz ohne Weg nach außen. Erreichbar bleiben das Modell-Backend, die Bildquelle und das Gedächtnis (Hindsight), Formica leitet sie über Caddy weiter, sowie die Websuche. „Nur Paketquellen“ lässt Shell, pip, npm und git zusätzlich über einen Proxy zu pypi.org, npmjs, Debian und GitHub, dazu die Domains hier (mit Unterdomains). Alles andere ist gesperrt, auch Adressen im Firmennetz; Webseiten direkt abrufen kann Hermes dann nicht, nur über die Websuche. Was der Proxy erlaubt oder abweist, steht unter Logs → „hermes-egress“.</div></div></div>
+            <div class="hint">Hermes läuft dann in einem eigenen Netz ohne Weg nach außen. Erreichbar bleiben das Modell-Backend, die Bildquelle und das Gedächtnis (Hindsight), Formica leitet sie über Caddy weiter, sowie die Websuche. „Nur Paketquellen“ lässt Shell, pip, npm und git zusätzlich über einen Proxy zu pypi.org, npmjs, Debian und GitHub, dazu die Domains hier (mit Unterdomains). Alles andere ist gesperrt, auch Adressen im Firmennetz; Webseiten direkt abrufen kann Hermes dann nicht, nur über die Websuche. Was der Proxy erlaubt oder abweist, steht unter Logs → „hermes-egress“.</div>
+            <div style="margin-top:6px"><button class="btn small" onclick="egressDenied()">Zuletzt gesperrte Adressen</button></div>
+            <div id="egress-denied"></div></div></div>
       </div>
 
       <div class="card"><h2>Benutzer</h2>
@@ -868,6 +870,25 @@ function formData() {
   d.general.access = document.querySelector("input[name=access]:checked")?.value || "http";
   d.extra_env = EXTRA;
   return d;
+}
+async function egressDenied() {
+  const box = document.getElementById("egress-denied");
+  box.innerHTML = '<p class="hint">Lade …</p>';
+  const r = await api("/api/egress-denied");
+  if (r.error) { box.innerHTML = `<p class="small bad">${esc(r.error)}</p>`; return; }
+  const rows = (r.denied || []).map((d) => {
+    const parts = d.host.split("."), base = parts.length > 2 ? parts.slice(-2).join(".") : d.host;
+    const opt = (h) => `<button class="btn small" onclick="egressAllow('${esc(h)}')">${esc(h)} freigeben</button>`;
+    return `<tr><td><code>${esc(d.host)}</code></td><td>${d.count}×</td><td>${esc(d.last)}</td><td>${opt(d.host)}${base !== d.host ? " " + opt(base) : ""}</td></tr>`;
+  }).join("");
+  box.innerHTML = rows ? `<table class="req" style="margin-top:6px"><tr><th>Adresse</th><th>Versuche</th><th>zuletzt</th><th></th></tr>${rows}</table><p class="hint">Letzte 72 Stunden, ohne Adressen im Firmennetz und ohne bereits erlaubte. „Freigeben“ trägt die Domain oben ein (mit Unterdomains), danach Speichern und Übernehmen. Nur freigeben, was Sie kennen: Hermes lädt sonst womöglich von Seiten, die er aus Dokumenten oder dem Web aufgeschnappt hat.</p>` : '<p class="muted small">In den letzten 72 Stunden wurde nichts gesperrt.</p>';
+}
+function egressAllow(host) {
+  const f = document.getElementById("security.hermes_domains");
+  const list = f.value.split(",").map((x) => x.trim()).filter(Boolean);
+  if (!list.includes(host)) list.push(host);
+  f.value = list.join(", ");
+  f.focus();
 }
 async function saveConfig() {
   const r = await api("/api/config", formData());

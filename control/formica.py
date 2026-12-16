@@ -1300,6 +1300,29 @@ def hermes_relays(cfg: dict) -> tuple[dict, list, set]:
     return rewrite, relays, internal
 
 
+def egress_denied(hours: int = 72) -> dict:
+    """Destinations the Hermes egress proxy refused lately (from its log), for one-click release."""
+    code, out = run(compose_cmd("logs", "--no-color", "--no-log-prefix", "--since", f"{hours}h", "hermes-egress"),
+                    timeout=30)
+    if code:
+        return {"error": (out or "hermes-egress läuft nicht").strip()[-200:], "denied": []}
+    seen: dict[str, dict] = {}
+    for ln in out.splitlines():
+        m = re.match(r"^(\S+ \S+) VERWEIGERT (\S+?)(?::\d+)? \((.*)\)\s*$", ln.strip())
+        if not m:
+            continue
+        host = m.group(2).lower().strip("[]")
+        if re.fullmatch(r"[\d.]+|[0-9a-f:]+", host):  # bare IPs: nothing to release by name
+            continue
+        e = seen.setdefault(host, {"host": host, "count": 0, "last": "", "why": m.group(3)})
+        e["count"] += 1
+        e["last"] = m.group(1)
+        e["why"] = m.group(3)
+    allowed = egress_domains(load_config()).split(",")
+    rows = [e for e in seen.values() if not any(e["host"] == d or e["host"].endswith("." + d) for d in allowed)]
+    return {"denied": sorted(rows, key=lambda e: e["last"], reverse=True)[:50]}
+
+
 def egress_domains(cfg: dict) -> str:
     extra = [d.strip().lower() for d in (cfg["security"].get("hermes_domains") or "").split(",") if d.strip()]
     return ",".join([*TERMINAL_PACKAGE_DOMAINS.split(","), *extra])
@@ -4432,6 +4455,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, out)
         if path == "/api/hermes/profiles":
             return self._json(200, hermes_profiles(load_config()))
+        if path == "/api/egress-denied":
+            return self._json(200, egress_denied())
         if path == "/api/hermes-connections":
             return self._json(200, hermes_connections(load_config()))
         if path == "/api/events":

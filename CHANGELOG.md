@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.14.7
+- Sicherheit → Internet für Hermes: neuer Knopf **„Zuletzt gesperrte Adressen“**. Er zeigt, was der Egress-Filter in den letzten 72 Stunden abgewiesen hat (ohne Adressen im Firmennetz und ohne bereits erlaubte), mit Anzahl der Versuche. „Freigeben“ trägt die Domain oder ihre Hauptdomain in die Liste der zusätzlichen Domains ein. Gilt für Hermes und seine Arbeitscontainer.
+
 ## 0.14.6
 - Paketquellen („Internet: nur Paketquellen“): `release-assets.githubusercontent.com` ist erlaubt. Von dort lädt GitHub Release-Dateien inzwischen herunter, zum Beispiel Python-Pakete, die Hermes für Plugins braucht. Bisher scheiterten solche Downloads mit „tunnel error“.
 
