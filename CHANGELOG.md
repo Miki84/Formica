@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.13.3
+- Behoben: Dienste, die Formicas eigenen Code ausführen (Hermes-Bridge, DocuWare, Microsoft-365-Wächter und -Dokumente, Egress-Filter), liefen nach einem Formica-Update mit dem alten Code weiter, bis sich zufällig ihre Einstellungen änderten. Formica erkennt neuen Code jetzt und startet diese Dienste beim „Übernehmen“ neu. Das betraf auch die Korrekturen aus 0.13.2.
+
 ## 0.13.2
 - Hermes-Bridge: Anfragen aus Open WebUI werden für Hermes bereinigt. Rollen wie „developer“ werden zu Systemanweisungen, Werkzeugergebnisse und leere Antwort-Platzhalter am Ende fallen weg. Hermes nimmt die letzte Nachricht als neue Frage und meldete sonst „No user message found in messages“.
 - Lehnt Hermes eine Anfrage ab, schreibt die Bridge den Grund und den Aufbau der Nachrichten (Rollen und Arten, ohne Inhalt) in ihr Log.

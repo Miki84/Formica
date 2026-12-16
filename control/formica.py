@@ -1427,6 +1427,29 @@ def user_sso(cfg: dict) -> dict:
             "redirect": webui_url(cfg).rstrip("/") + "/oauth/microsoft/login/callback"}
 
 
+def code_hash(path: Path) -> str:
+    h = hashlib.sha256()
+    for f in sorted(path.rglob("*")) if path.is_dir() else [path]:
+        if f.is_file() and "__pycache__" not in f.parts:
+            h.update(str(f.relative_to(path) if path.is_dir() else f.name).encode())
+            h.update(f.read_bytes())
+    return h.hexdigest()[:12]
+
+
+def code_restart(services: dict) -> None:
+    """Services that run Formica's code from a bind mount (bridge, DocuWare, M365 guard ...): compose does
+    not notice new code by itself. A hash of the mounted code in their environment makes it recreate them
+    after a Formica update."""
+    base = str(HOME / "app" / "services")
+    for sv in services.values():
+        srcs = [v.split(":", 1)[0] for v in sv.get("volumes") or [] if isinstance(v, str) and v.startswith(base)]
+        if not srcs:
+            continue
+        env = sv.setdefault("environment", {})
+        if isinstance(env, dict):
+            env["FORMICA_CODE"] = hashlib.sha256("".join(code_hash(Path(p)) for p in sorted(srcs)).encode()).hexdigest()[:12]
+
+
 def render_compose(cfg: dict) -> dict:
     g, b, r, u, s = cfg["general"], cfg["backend"], cfg["rag"], cfg["users"], cfg["secrets"]
     c = cfg["chat"]
@@ -1906,6 +1929,7 @@ def render_compose(cfg: dict) -> dict:
         if name in services and extra:
             services[name].setdefault("environment", {}).update(extra)
 
+    code_restart(services)
     return {
         "name": PROJECT,
         "services": services,
