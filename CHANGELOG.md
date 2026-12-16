@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.12.3
+- OpenUI (Interaktive Antworten): Formica ergänzt die Anweisungen des Werkzeugs. Hat das Modell eine interaktive Ansicht erzeugt, schreibt es deren Inhalt nicht noch einmal als Text darunter, sondern nur ein, zwei Sätze und Links wie den Excel-Download. Bisher kamen Tabellen und Zahlen oft doppelt. Wird beim nächsten „Übernehmen“ in Open WebUI aktualisiert.
+
 ## 0.12.2
 - DocuWare-Karte: neuer Schalter **„in jedem neuen Chat eingeschaltet“**, standardmäßig an, wie bei Microsoft 365. Bisher musste jeder Benutzer DocuWare in jedem Chat selbst einschalten. Bei der App-Registrierung wird DocuWare erst eingeschaltet, wenn die Anmeldung in Open WebUI eingerichtet ist.
 

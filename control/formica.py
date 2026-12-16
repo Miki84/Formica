@@ -2144,8 +2144,31 @@ def _download(url: str, timeout: int = 180) -> bytes:
         return r.read()
 
 
+OPENUI_NO_REPEAT = (
+    "The user already sees all figures, tables and charts of the embed. Do NOT repeat its content "
+    "(no table, no list of the numbers, no headings) in your text answer: write one or two sentences "
+    "at most, plus links that are not in the embed (e.g. a download link). Repeating it shows everything twice.")
+
+
+def openui_patch(src: str) -> str:
+    """Formica's additions to the pinned tool: the model must not write the embed's content once more as text."""
+    a = "briefly describe what the user sees - do NOT echo the source code."
+    b = ('f"code. Instead, briefly describe what the visualization shows in plain "\n'
+         '            f"language.')
+    if a in src:
+        src = src.replace(a, a + "\n        " + OPENUI_NO_REPEAT, 1)
+    if b in src:
+        src = src.replace(b, b + " " + OPENUI_NO_REPEAT.replace('"', "'") + " ", 1)
+    return src
+
+
 def openui_tool_source() -> str:
-    """tool.py of the OpenUI team at a pinned commit (not shipped with Formica: the repo has no license)."""
+    """tool.py of the OpenUI team at a pinned commit (not shipped with Formica: the repo has no license),
+    with Formica's additions (openui_patch)."""
+    return openui_patch(_openui_tool_raw())
+
+
+def _openui_tool_raw() -> str:
     OPENUI_CACHE.mkdir(parents=True, exist_ok=True)
     cached = OPENUI_CACHE / f"tool-{OPENUI['tool_sha256'][:12]}.py"
     if cached.exists() and hashlib.sha256(cached.read_bytes()).hexdigest() == OPENUI["tool_sha256"]:
