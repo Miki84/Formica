@@ -742,7 +742,8 @@ def validate(cfg: dict) -> list[str]:
         if dc["settings"].get("mode") == "connect" and not dc["settings"].get("url"):
             errs.append("Hindsight (Gedächtnis): bitte die Adresse des vorhandenen Hindsight angeben.")
         if dc["settings"].get("mode") != "connect" and not (dc["settings"].get("model") or hermes_model(cfg)):
-            errs.append("Hindsight (Gedächtnis): bitte das Modell aus MyrmidLM angeben, mit dem Hindsight Fakten auswertet.")
+            errs.append("Hindsight (Gedächtnis): kein Modell gespeichert. Auf der Hindsight-Karte das Modell aus MyrmidLM eintragen "
+                        "und dort „Speichern“ klicken (oder bei Hermes ein Modell angeben, das Hindsight mitnutzt).")
     r = cfg["rag"]
     if not (200 <= int(r["chunk_size"]) <= 8000):
         errs.append("Chunk-Größe zwischen 200 und 8000.")

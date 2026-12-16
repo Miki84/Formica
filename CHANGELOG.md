@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.13.1
+- Klarere Meldung, wenn bei Hindsight kein Modell gespeichert ist. Sie sagt jetzt, auf welcher Karte man es einträgt und dort speichert.
+
 ## 0.13.0
 - **Hermes: eigener Arbeitscontainer je Benutzer** (Hermes-Karte → „Terminal, Code, Dateien“ → „eigener Arbeitscontainer je Benutzer“): Shell, Code-Ausführung und Dateiwerkzeuge von Hermes laufen für jeden Benutzer in einem eigenen Container.
   - Die Container laufen in einem eigenen Docker-Dienst von Formica (`hermes-sandbox`, Docker-in-Docker), nicht im Docker des Servers.
