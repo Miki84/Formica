@@ -282,6 +282,7 @@ def callback(svc: str, query: dict, cookie: str) -> tuple[int, dict, bytes]:
         "expires_at": now + int(tok.get("expires_in") or 3600), "email": pend["email"], "since": int(now),
         "renewed": int(now)})
     log(f"{NAMES[svc]} für Hermes verbunden: {pend['email'] or pend['profile']}")
+    prefetch_tools(svc, tok["access_token"])
     return 200, {}, page(f"{NAMES[svc]} verbunden", f"Hermes kann jetzt mit Ihren {NAMES[svc]}-Rechten arbeiten. "
                          "Sie können dieses Fenster schließen und im Chat weitermachen; falls Hermes die "
                          f"{NAMES[svc]}-Werkzeuge noch nicht kennt, einen neuen Chat beginnen.")
@@ -319,6 +320,46 @@ def remember_tools(svc: str, payload: bytes, ctype: str) -> None:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(json.dumps(tools, ensure_ascii=False))
             return
+
+
+def upstream_post(svc: str, token: str, msg: dict, session: str = "") -> tuple[int, dict, bytes, str]:
+    up = urllib.parse.urlsplit(CONN[svc]["upstream"])
+    conn = http.client.HTTPConnection(up.hostname, up.port or 80, timeout=60)
+    body = json.dumps(msg).encode()
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json",
+               "Accept": "application/json, text/event-stream", "Content-Length": str(len(body))}
+    if session:
+        headers["Mcp-Session-Id"] = session
+    try:
+        conn.request("POST", up.path or "/mcp", body=body, headers=headers)
+        r = conn.getresponse()
+        return r.status, {k.lower(): v for k, v in r.getheaders()}, r.read(), r.getheader("Content-Type") or ""
+    finally:
+        conn.close()
+
+
+def prefetch_tools(svc: str, token: str) -> None:
+    """Right after a sign-in: the service's real tool list for every later session (also of other users)."""
+    try:
+        code, hdr, _, _ = upstream_post(svc, token, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+            "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "formica-bridge", "version": "1"}}})
+        sid = hdr.get("mcp-session-id", "")
+        if sid:
+            upstream_post(svc, token, {"jsonrpc": "2.0", "method": "notifications/initialized"}, sid)
+        code, _, payload, ctype = upstream_post(svc, token, {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, sid)
+        if code == 200:
+            remember_tools(svc, payload, ctype)
+        else:
+            log(f"{NAMES[svc]}: Werkzeugliste nicht abrufbar ({code})")
+    except (OSError, http.client.HTTPException) as e:
+        log(f"{NAMES[svc]}: Werkzeugliste nicht abrufbar ({e})")
+
+
+def connected_text(svc: str) -> str:
+    n = NAMES[svc]
+    return (f"{n} ist für diesen Benutzer verbunden. Diese Sitzung kennt die {n}-Werkzeuge aber noch nicht, weil sie "
+            "vor der Anmeldung begonnen hat. Bitte den Benutzer, einen NEUEN Chat zu beginnen und die Frage dort "
+            "noch einmal zu stellen; dann stehen die Werkzeuge bereit.")
 
 
 def local_answer(svc: str, msg: dict) -> dict | None:
@@ -367,6 +408,10 @@ def handle_mcp(h, svc: str, method: str) -> None:
     except ValueError:
         return send(400, b'{"error":"invalid JSON"}')
     token = access_token(svc, profile)
+    if token and isinstance(msg, dict) and msg.get("method") == "tools/call" and \
+            (msg.get("params") or {}).get("name") == f"{svc}_verbinden":
+        return send(200, json.dumps({"jsonrpc": "2.0", "id": msg.get("id"), "result": {
+            "content": [{"type": "text", "text": connected_text(svc)}]}}, ensure_ascii=False).encode())
     if token:
         up = urllib.parse.urlsplit(CONN[svc]["upstream"])
         conn = http.client.HTTPConnection(up.hostname, up.port or 80, timeout=600)

@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.14.1
+- Hermes mit DocuWare/Microsoft 365: Direkt nach der Anmeldung holt die Bridge die echte Werkzeugliste des Dienstes. Neue Chats aller Benutzer kennen die Werkzeuge damit sofort, auch schon vor deren eigener Anmeldung.
+- Wer in einem Chat verbunden hat, der vor der Anmeldung begonnen wurde, bekommt beim Platzhalter „…_verbinden“ jetzt eine klare Antwort: verbunden, bitte einen neuen Chat beginnen. Bisher kam die verwirrende Meldung „unbekanntes Werkzeug“.
+
 ## 0.14.0
 - **Hermes mit DocuWare und Microsoft 365**, je über eine eigene App-Registrierung für Hermes. Die App ist getrennt von der für Open WebUI sperrbar und in den Protokollen erkennbar.
   - **Einrichtung:** DocuWare-Karte und M365-Karte, Feld „App für Hermes“, mit Client-ID und Secret. Die Umleitungs-URL steht jeweils dabei.
