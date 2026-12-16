@@ -1150,6 +1150,10 @@ async function loadSolutions() {
       <div class="opts dw-oauth"${dwOauth ? "" : ' style="display:none"'}><span class="small muted">App-Registrierung</span>
         <input type="text" data-dw="client_id" style="min-width:300px" placeholder="Anwendungs-ID (Client-ID)" value="${esc(st.client_id || "")}">
         <input type="password" data-dw="client_secret" placeholder="${st.client_secret ? "gespeichert" : "Client-Secret"}" value=""></div>
+      <div class="opts dw-oauth"${dwOauth ? "" : ' style="display:none"'}><span class="small muted">App für Hermes</span>
+        <input type="text" data-dw="hermes_client_id" style="min-width:300px" placeholder="Client-ID (leer = Hermes ohne DocuWare)" value="${esc(st.hermes_client_id || "")}">
+        <input type="password" data-dw="hermes_client_secret" placeholder="${st.hermes_client_secret ? "gespeichert" : "Client-Secret"}" value=""></div>
+      <p class="hint dw-oauth"${dwOauth ? "" : ' style="display:none"'}><b>Hermes</b> bekommt eine eigene App-Registrierung (getrennt sperrbar, im DocuWare-Protokoll erkennbar): zweite App vom Typ <b>Webanwendung</b>, Umleitungs-URL <code>${esc(x.hermes_redirect || "")}</code>, dieselben Scopes, Refresh Token an. Jeder Benutzer verbindet sich einmal: Hermes schickt ihm beim ersten DocuWare-Wunsch einen Link. Die Zugänge verwahrt die Hermes-Bridge; Hermes und die Arbeitscontainer sehen sie nie. Nur mit „eigener Arbeitscontainer je Benutzer“.${x.hermes_on ? ' <span class="dot ok"></span> für Hermes eingerichtet' : ""}</p>
       <p class="hint dw-oauth"${dwOauth ? "" : ' style="display:none"'}><b>In DocuWare</b> (Konfiguration → Integrationen → App-Registrierung): neue App vom Typ <b>Webanwendung</b>, Umleitungs-URL <code>${esc(x.dw_redirect || "https://…/oauth/clients/mcp:docuware/callback")}</code>, Scopes <code>docuware.platform dwprofile openid offline_access</code>; Client-ID und Client-Secret hier eintragen. Jeder Benutzer verbindet sich im Chat einmal mit DocuWare (Werkzeug-Symbol → DocuWare) und meldet sich dort an, auch per Windows/Entra, wenn DocuWare so eingerichtet ist. Open WebUI muss dem Zertifikat des DocuWare-Servers vertrauen: bei einer internen CA diese unter Einstellungen → Interne Zertifizierungsstellen eintragen.</p>
       <div class="opts dw-trusted"${dwOauth ? ' style="display:none"' : ""}><span class="small muted">Anwendungsbenutzer</span>
         <input type="text" data-dw="user" placeholder="vertrauenswürdiger Benutzer" value="${esc(st.user || "")}">
@@ -1190,6 +1194,11 @@ async function loadSolutions() {
         <label class="small" title="Antworten und Mails an andere legt das Modell nur als Entwurf ab; senden darf es nur an den Benutzer selbst. Braucht zusätzlich Mail.ReadWrite und Mail.Send."><input type="checkbox" data-ms="mail_write"${st.mail_write ? " checked" : ""}> Entwürfe anlegen, senden nur an sich selbst</label>
         <label class="small" title="Sonst muss jeder Benutzer die Werkzeuge in jedem Chat selbst einschalten"><input type="checkbox" data-ms="default_on"${st.default_on !== false ? " checked" : ""}> in jedem neuen Chat eingeschaltet</label>
         <button class="btn small" onclick="solM365()">Speichern</button></div>
+      <div class="opts"><span class="small muted">App für Hermes</span>
+        <input type="text" data-ms="hermes_client_id" style="min-width:300px" placeholder="Client-ID (leer = Hermes ohne Microsoft 365)" value="${esc(st.hermes_client_id || "")}">
+        <input type="password" data-ms="hermes_client_secret" placeholder="${st.hermes_client_secret ? "gespeichert" : "Geheimer Clientschlüssel"}" value="">
+        <button class="btn small" onclick="solM365()">Speichern</button></div>
+      <p class="hint"><b>Hermes</b> bekommt eine eigene Entra-App im selben Tenant (getrennt sperrbar, in den Anmeldeprotokollen erkennbar): Umleitungs-URI, Plattform „Web“: <code>${esc(x.hermes_redirect || "")}</code>; geheimer Clientschlüssel; dieselben delegierten Berechtigungen wie oben, Administratorzustimmung. Jeder Benutzer verbindet sich einmal über den Link, den Hermes ihm schickt; es gelten dieselben Regeln (lesen, Entwürfe, senden nur an sich selbst). Die Zugänge verwahrt die Hermes-Bridge. Nur mit „eigener Arbeitscontainer je Benutzer“.${x.hermes_on ? ' <span class="dot ok"></span> für Hermes eingerichtet' : ""}</p>
       ${x.enabled ? `<p class="hint" style="margin-top:6px">${ms.ready ? `<span class="dot ok"></span> In Open WebUI eingerichtet.` : `<span class="dot warn"></span> ${esc(ms.error || "Noch nicht eingerichtet: nach dem Speichern „Übernehmen“.")}`}</p>` : ""}
       <p class="hint" style="margin-top:6px">Jeder Benutzer verbindet sich im Chat einmal mit seinem Microsoft-Konto (Werkzeug-Symbol → Microsoft 365) und sieht danach nur, was er auch in Outlook und SharePoint sieht. Nur lesen: Formica startet den Server ohne Senden, Löschen und Ändern.<br>
       <b>In Entra</b> (App-Registrierung, eigene oder die der Benutzeranmeldung): Umleitungs-URI, Plattform „Web“: <code>${esc(ms.redirect || "")}</code>; ein geheimer Clientschlüssel; API-Berechtigungen „Microsoft Graph → Delegiert“: <code>${esc((ms.permissions || []).join(", "))}</code>, dazu einmal „Administratorzustimmung erteilen“.<br>
@@ -1352,6 +1361,19 @@ async function hermesProfiles() {
   if (r.error && !(r.profiles || []).length) { box.innerHTML = `<p class="small bad">${esc(r.error)}</p>`; return; }
   const rows = (r.profiles || []).map((p) => `<tr><td>${esc(p.name || "")}</td><td>${esc(p.email || "")}</td><td><code>${esc(p.profile)}</code></td><td>${esc(p.role || "")}</td><td>${p.created ? new Date(p.created * 1000).toLocaleString("de-DE") : ""}</td></tr>`).join("");
   box.innerHTML = rows ? `<table class="req" style="margin-top:8px"><tr><th>Benutzer</th><th>E-Mail</th><th>Hermes-Profil</th><th>Rolle</th><th>angelegt</th></tr>${rows}</table><p class="hint">Verwalten im Container: <code>docker exec -it formica-hermes-1 hermes -p PROFIL …</code></p>` : '<p class="muted small">Noch keine Benutzerprofile: sie entstehen beim ersten Chat mit Hermes.</p>';
+  const c = await api("/api/hermes-connections");
+  if (!c.enabled) return;
+  const names = { docuware: "DocuWare", m365: "Microsoft 365" };
+  const when = (t) => t ? new Date(t * 1000).toLocaleString("de-DE") : "";
+  const crow = (c.connections || []).map((x) => `<tr><td>${esc(names[x.service] || x.service)}</td><td>${esc(x.email || "")}</td><td><code>${esc(x.profile)}</code></td><td>${when(x.since)}</td><td>${when(x.renewed)}</td><td><button class="btn small" onclick="hermesDisconnect('${esc(x.service)}','${esc(x.profile)}')">Trennen</button></td></tr>`).join("");
+  box.insertAdjacentHTML("beforeend", `<p class="small" style="margin:12px 0 0"><b>Verbindungen von Hermes</b> (DocuWare, Microsoft 365)</p>` +
+    (c.error ? `<p class="small bad">${esc(c.error)}</p>` : crow ? `<table class="req" style="margin-top:6px"><tr><th>Dienst</th><th>verbunden von</th><th>Hermes-Profil</th><th>seit</th><th>zuletzt erneuert</th><th></th></tr>${crow}</table><p class="hint">„Trennen“ löscht den Zugang in der Bridge; der Benutzer kann sich über den Link von Hermes neu verbinden. Ganz sperren: die App für Hermes in DocuWare bzw. Entra deaktivieren.</p>` : '<p class="muted small">Noch niemand verbunden: Hermes schickt jedem Benutzer beim ersten DocuWare- oder Microsoft-365-Wunsch einen Anmeldelink.</p>'));
+}
+async function hermesDisconnect(service, profile) {
+  if (!confirm(`Verbindung ${service} von ${profile} trennen?`)) return;
+  const r = await api("/api/hermes-disconnect", { service, profile });
+  if (!r.ok) return alert(r.error || "Trennen fehlgeschlagen");
+  hermesProfiles();
 }
 async function solFiles() {
   const r = await api("/api/solution/files", { settings: { keep_days: Number(document.querySelector("[data-fk]").value) } });

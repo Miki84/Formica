@@ -528,12 +528,16 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 "docuware": {"auth": "oauth", "client_id": "", "client_secret": "",
                              "url": "", "organization": "", "user": "", "password": "", "match": "email",
                              "ca_pem": "", "insecure": False,
-                             "default_on": True},  # switched on in every new chat (else per chat by the user)
+                             "default_on": True,
+                             # Hermes' own DocuWare app registration (every user signs in once for Hermes)
+                             "hermes_client_id": "", "hermes_client_secret": ""},  # switched on in every new chat (else per chat by the user)
                 # an own Entra app (empty: the one of the user sign-in), read-only areas
                 "m365": {"tenant": "", "client_id": "", "client_secret": "",
                          "mail": True, "calendar": True, "files": True,
                          "default_on": True,   # switched on in every new chat (else per chat by the user)
-                         "mail_write": False},  # drafts, and sending to oneself (m365guard checks)
+                         "mail_write": False,  # drafts, and sending to oneself (m365guard checks)
+                         # Hermes' own Entra app (same tenant): every user signs in once for Hermes
+                         "hermes_client_id": "", "hermes_client_secret": ""},
                 }.get(sid, {})
     settings.update(raw.get("settings") or {})
     return {"enabled": bool(cat.get("core") or raw.get("enabled")), "routing": routing, "settings": settings}
@@ -655,8 +659,16 @@ def test_embeddings(cfg: dict) -> dict:
         return {"ok": False, "url": url, "error": f"Nicht erreichbar: {e}"}
 
 
+def validate_hermes_connect(cfg: dict) -> list[str]:
+    hs = solution_conf(cfg, "hermes")["settings"]
+    if hermes_connect(cfg) and not (hermes_sandbox(cfg) or hs.get("terminal") == "none"):
+        return ["Hermes mit DocuWare/Microsoft 365: nur mit „eigener Arbeitscontainer je Benutzer“ (oder ohne "
+                "Terminal). Sonst könnten Benutzer über die Shell an die Zugänge anderer Profile kommen."]
+    return []
+
+
 def validate(cfg: dict) -> list[str]:
-    errs = []
+    errs = validate_hermes_connect(cfg)
     ica = (cfg["general"].get("internal_ca") or "").strip()
     if ica and not re.fullmatch(r"(?s)(\s*-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----\s*)+", ica):
         errs.append("Interne Zertifizierungsstellen: nur Zertifikate im PEM-Format (Base64, "
@@ -1112,6 +1124,9 @@ def render_caddyfile(cfg: dict) -> str:
         # files Hermes made (pictures, documents): the bridge serves them under signed links
         handles.append("handle /formica-hermes/media/* {\n\t\turi strip_prefix /formica-hermes\n"
                        "\t\treverse_proxy hermes-bridge:8650\n\t}")
+        if hermes_connect(cfg):  # users' sign-in for Hermes' own DocuWare / Microsoft 365 connection
+            handles.append("handle /formica-hermes/oauth/* {\n\t\turi strip_prefix /formica-hermes\n"
+                           "\t\treverse_proxy hermes-bridge:8650\n\t}")
     if solution_conf(cfg, "m365")["enabled"]:
         # sign-in pages of the Microsoft 365 server for the browser, and its OAuth discovery (RFC 8414/9728)
         handles.append(f"handle {M365_PATH}/* {{\n\t\turi strip_prefix {M365_PATH}\n"
@@ -1295,6 +1310,33 @@ def hermes_sandbox(cfg: dict) -> bool:
                 and hm["settings"].get("sandbox") == "container")
 
 
+def hermes_connect(cfg: dict) -> dict:
+    """Hermes' own sign-ins to DocuWare and Microsoft 365 (bridge; one profile per user, Formica's Hermes)."""
+    hm = solution_conf(cfg, "hermes")
+    hs = hm["settings"]
+    if not (hm["enabled"] and hs.get("mode", "deploy") == "deploy" and (hs.get("users") or "per_user") == "per_user"):
+        return {}
+    out = {}
+    dw = solution_conf(cfg, "docuware")
+    d = dw["settings"]
+    if dw["enabled"] and d.get("auth", "oauth") == "oauth" and d.get("hermes_client_id") and d.get("hermes_client_secret"):
+        out["docuware"] = {"client_id": d["hermes_client_id"], "client_secret": d["hermes_client_secret"],
+                           "url": re.sub(r"(?i)(/docuware/platform).*$", r"\1", (d.get("url") or "").rstrip("/")),
+                           "scope": DW_SCOPE, "upstream": "http://docuware:8000/mcp"}
+    m = solution_conf(cfg, "m365")
+    ms = m["settings"]
+    if m["enabled"] and ms.get("hermes_client_id") and ms.get("hermes_client_secret") and m365_app(cfg)["tenant"]:
+        perms = sorted({p for a in m365_areas(cfg) for p in M365_PERMISSIONS[a]})
+        out["m365"] = {"client_id": ms["hermes_client_id"], "client_secret": ms["hermes_client_secret"],
+                       "tenant": m365_app(cfg)["tenant"], "upstream": "http://m365guard:8000/mcp",
+                       "scope": " ".join(["openid", "offline_access"] + [f"https://graph.microsoft.com/{p}" for p in perms])}
+    return out
+
+
+def hermes_redirect(cfg: dict, svc: str) -> str:
+    return webui_url(cfg).rstrip("/") + f"/formica-hermes/oauth/{svc}/callback"
+
+
 def hermes_services(cfg: dict, active: list) -> dict:
     """Hermes Agent (official image, one gateway for all profiles), its one-shot setup and
     the bridge from Open WebUI (one profile per user)."""
@@ -1320,12 +1362,20 @@ def hermes_services(cfg: dict, active: list) -> dict:
     restricted = hermes_restricted(cfg)
     if deploy and restricted:
         env.update(hermes_relays(cfg)[0])  # model, images and memory through Caddy
+    connect = hermes_connect(cfg) if deploy else {}
+    if connect:
+        env.update({"HB_CONNECT": json.dumps(connect), "HB_PUBLIC_URL": webui_url(cfg).rstrip("/"),
+                    "HB_OWUI_URL": "http://open-webui:8080", "HB_TOKENS": "/tokens",
+                    "HB_SELF_URL": "http://hermes-bridge:8650"})
+        if ca_bundle_text(cfg):
+            env["HB_CA"] = "/etc/formica/ca-bundle.pem"
     if deploy:
         env.update({"HB_HERMES_URL": "http://hermes:8642", "HB_HERMES_KEY": s["hermes_key"]})
         py = ["/opt/hermes/.venv/bin/python", "-I", "/bridge/bridge.py"]
         out["hermes-init"] = {
             "image": IMAGES["hermes"], "user": "0:0", "restart": "no", "entrypoint": py, "command": ["--init"],
-            "environment": env, "volumes": ["hermes_data:/opt/data", f"{bridge_dir}:/bridge:ro"],
+            "environment": env, "volumes": ["hermes_data:/opt/data", f"{bridge_dir}:/bridge:ro"]
+            + (["hermes_bridge_tokens:/tokens"] if connect else []),
             "networks": ["formica"]}
         deps = {"hermes-init": {"condition": "service_completed_successfully"}}
         if hs_url == "http://hindsight:8888":
@@ -1388,7 +1438,9 @@ def hermes_services(cfg: dict, active: list) -> dict:
         out["hermes-bridge"] = {
             "image": IMAGES["hermes"], "user": "10000:10000", "restart": "unless-stopped", "entrypoint": py,
             "command": [], "environment": env, "depends_on": ["hermes"],
-            "volumes": ["hermes_data:/opt/data", f"{bridge_dir}:/bridge:ro"],
+            "volumes": ["hermes_data:/opt/data", f"{bridge_dir}:/bridge:ro"]
+            + (["hermes_bridge_tokens:/tokens"] if connect else [])
+            + (["./caddy/ca-bundle.pem:/etc/formica/ca-bundle.pem:ro"] if connect and ca_bundle_text(cfg) else []),
             "networks": ["formica", HERMES_NET] if restricted else ["formica"]}
     else:
         mapping = {}
@@ -1404,6 +1456,29 @@ def hermes_services(cfg: dict, active: list) -> dict:
             "entrypoint": ["python", "-I", "/bridge/bridge.py"], "command": [], "environment": env,
             "volumes": ["hermes_data:/opt/data", f"{bridge_dir}:/bridge:ro"], "networks": ["formica"]}
     return out
+
+
+def hermes_connections(cfg: dict) -> dict:
+    """Users' sign-ins for Hermes (DocuWare, Microsoft 365) as the bridge keeps them, without tokens."""
+    if not hermes_connect(cfg):
+        return {"enabled": False, "connections": []}
+    code, out = run(compose_cmd("exec", "-T", "hermes-bridge", "/opt/hermes/.venv/bin/python", "-I",
+                                "/bridge/bridge.py", "--connections"), timeout=30)
+    if code:
+        return {"enabled": True, "error": (out or "Hermes-Bridge läuft nicht").strip()[-300:], "connections": []}
+    try:
+        return {"enabled": True, "connections": json.loads(out.strip().splitlines()[-1]),
+                "redirects": {k: hermes_redirect(cfg, k) for k in hermes_connect(cfg)}}
+    except (ValueError, IndexError):
+        return {"enabled": True, "error": out.strip()[-300:], "connections": []}
+
+
+def hermes_disconnect(svc: str, profile: str) -> tuple[bool, str]:
+    if svc not in ("docuware", "m365") or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", profile or ""):
+        return False, "ungültig"
+    code, out = run(compose_cmd("exec", "-T", "hermes-bridge", "/opt/hermes/.venv/bin/python", "-I",
+                                "/bridge/bridge.py", "--disconnect", svc, profile), timeout=30)
+    return code == 0, out.strip()[-200:]
 
 
 def hermes_profiles(cfg: dict) -> dict:
@@ -1939,6 +2014,7 @@ def render_compose(cfg: dict) -> dict:
                                     "qdrant_data", "embeddings_models", "whisper_models", "n8n_data", "terminal_home",
                                     "files_data", "images_models", "hermes_data", "hindsight_db",
                                     "hindsight_cache", "hermes_sandbox_lib", "hermes_sandbox_certs",
+                                    "hermes_bridge_tokens",
                                     *custom_vols)},
         "networks": {"formica": {}, **({HERMES_NET: {"internal": True}} if any(
             HERMES_NET in (sv.get("networks") or []) for sv in services.values()) else {})},
@@ -2938,7 +3014,8 @@ def skills_sync(log) -> bool:
 BACKUPS = HOME / "backups"
 # re-downloadable on the next start: not worth the space
 BACKUP_SKIP = {"embeddings_models", "whisper_models", "images_models", "hindsight_cache", "caddy_config",
-               "hermes_sandbox_lib", "hermes_sandbox_certs"}  # work containers: their files are in hermes_data
+               "hermes_sandbox_lib", "hermes_sandbox_certs",  # work containers: their files are in hermes_data
+               "hermes_bridge_tokens"}  # users' sign-ins for Hermes: not in a backup, they sign in again
 HELPER = "alpine:3"  # tar inside the volumes
 RCLONE = "rclone/rclone:latest"
 VOLUME_LABEL = {"postgres_data": "Open WebUI (Benutzer, Chats)", "openwebui_data": "Open WebUI (Dateien, Uploads)",
@@ -3282,7 +3359,7 @@ def solutions_status(cfg: dict) -> list[dict]:
         out.append({"id": cat["id"], "label": cat["label"], "desc": cat["desc"], "icon": cat["icon"],
                     "core": bool(cat.get("core")), "custom": False, "enabled": sc["enabled"],
                     "routing": sc["routing"] if cat.get("web") else None,
-                    "settings": {**{k: (("********" if v else "") if k in ("client_secret", "password") else
+                    "settings": {**{k: (("********" if v else "") if k in ("client_secret", "password", "hermes_client_secret") else
                                         [{**t, "key": "********" if t.get("key") else ""} for t in v]
                                         if k == "tools" and isinstance(v, list) else v)
                                     for k, v in sc["settings"].items() if k != "key"},
@@ -3296,6 +3373,8 @@ def solutions_status(cfg: dict) -> list[dict]:
                                  m365_state().get("error", ""),
                                  "own_app": bool(sc["settings"].get("client_id"))}}
                        if cat["id"] == "m365" else {}),
+                    **({"hermes_redirect": hermes_redirect(cfg, cat["id"]),
+                        "hermes_on": cat["id"] in hermes_connect(cfg)} if cat["id"] in ("docuware", "m365") else {}),
                     **({"dw_redirect": docuware_redirect(cfg),
                         "dw_error": "" if docuware_state().get("key") == docuware_key(cfg) else
                         docuware_state().get("error", "")} if cat["id"] == "docuware" else {}),
@@ -4351,6 +4430,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, out)
         if path == "/api/hermes/profiles":
             return self._json(200, hermes_profiles(load_config()))
+        if path == "/api/hermes-connections":
+            return self._json(200, hermes_connections(load_config()))
         if path == "/api/events":
             q = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             return self._json(200, {"events": read_events(int(q.get("limit", ["200"])[0]), q.get("q", [""])[0],
@@ -4649,6 +4730,9 @@ class Handler(BaseHTTPRequestHandler):
             if code == 0:
                 code, out = rclone(cfg["backup"], "lsf", rclone_path(cfg["backup"]), timeout=120)
             return self._json(200, {"ok": code == 0, "output": out.strip()[-600:]})
+        if path == "/api/hermes-disconnect":
+            ok, out = hermes_disconnect(str(data.get("service") or ""), str(data.get("profile") or ""))
+            return self._json(200 if ok else 400, {"ok": ok, "error": "" if ok else out})
         if path == "/api/docuware-check":
             return self._json(200, docuware_check())
         if path == "/api/owui-groups-cleanup":
@@ -4799,6 +4883,10 @@ class Handler(BaseHTTPRequestHandler):
                             st["client_secret"] = ds["client_secret"].strip()
                         if ds.get("password") and ds["password"] != "********":
                             st["password"] = ds["password"]
+                        if "hermes_client_id" in ds:
+                            st["hermes_client_id"] = str(ds["hermes_client_id"]).strip()
+                        if ds.get("hermes_client_secret") and ds["hermes_client_secret"] != "********":
+                            st["hermes_client_secret"] = ds["hermes_client_secret"].strip()
                         if ds.get("match") in ("email", "name"):
                             st["match"] = ds["match"]
                         if "default_on" in ds:
@@ -4814,6 +4902,10 @@ class Handler(BaseHTTPRequestHandler):
                         for k in ("mail", "calendar", "files", "default_on", "mail_write"):
                             if k in ds:
                                 st[k] = bool(ds[k])
+                        if "hermes_client_id" in ds:
+                            st["hermes_client_id"] = str(ds["hermes_client_id"]).strip()
+                        if ds.get("hermes_client_secret") and ds["hermes_client_secret"] != "********":
+                            st["hermes_client_secret"] = ds["hermes_client_secret"].strip()
                     if sid == "genui":
                         if ds.get("source") in ("local", "cdn"):
                             st["source"] = ds["source"]

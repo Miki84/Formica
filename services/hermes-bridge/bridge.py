@@ -41,6 +41,13 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+import importlib.util
+
+# Hermes' own DocuWare/Microsoft 365 connections (connectors.py next to this file; python -I does not put
+# the script's folder on sys.path)
+_spec = importlib.util.spec_from_file_location("connectors", Path(__file__).with_name("connectors.py"))
+conn = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(conn)
 
 ENV = os.environ.get
 HOME = Path(ENV("HERMES_HOME") or "/opt/data")
@@ -274,9 +281,10 @@ def policy_block(profile_dir: Path, role: str) -> dict:
     ws = profile_dir / "workspace"
     ws.mkdir(parents=True, exist_ok=True)
     # home_mode profile: git/ssh/CLI logins of tool calls live in the profile, not in a shared HOME
+    profile = profile_dir.name if profile_dir.parent.name == "profiles" and PER_USER and MODE == "deploy" else None
     return {"agent.disabled_toolsets": None if full else list(RISKY_TOOLSETS),
             "terminal.cwd": "/workspace" if SANDBOX else str(ws),
-            "terminal.home_mode": "profile", **sandbox_block(ws)}
+            "terminal.home_mode": "profile", **sandbox_block(ws), **conn.mcp_block(profile)}
 
 
 def own_memory_bank(pdir: Path, name: str) -> None:
@@ -368,6 +376,11 @@ def wait_served(name: str, key: str, timeout: int = 90) -> bool:
             pass
         time.sleep(2)
     return False
+
+
+def profile_of_uid(uid: str) -> str | None:
+    rec = read_json(USERS, {}).get(uid)
+    return rec["profile"] if rec and (HOME / "profiles" / rec["profile"]).is_dir() else None
 
 
 def profile_for(user: dict) -> tuple[str, str]:
@@ -769,10 +782,43 @@ class Handler(BaseHTTPRequestHandler):
         got = (self.headers.get("Authorization") or "")[7:].strip()
         return bool(KEY) and hmac.compare_digest(got.encode(), KEY.encode())
 
+    def _raw(self, code: int, headers: dict, body: bytes) -> None:
+        self.send_response(code)
+        if body:
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+        for k, v in headers.items():
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _oauth(self, path: str) -> None:
+        parts = path.split("/")  # /oauth/<service>/<start|callback>
+        if len(parts) != 4 or parts[2] not in conn.SERVICES:
+            return self._err(404, "not found")
+        cookie = self.headers.get("Cookie") or ""
+        if parts[3] == "start":
+            return self._raw(*conn.start(parts[2], cookie, profile_of_uid))
+        if parts[3] == "callback":
+            q = dict(urllib.parse.parse_qsl(self.path.partition("?")[2]))
+            return self._raw(*conn.callback(parts[2], q, cookie))
+        return self._err(404, "not found")
+
+    def do_DELETE(self):
+        path = self.path.split("?", 1)[0].rstrip("/")
+        if path.startswith("/mcp/"):
+            return conn.handle_mcp(self, path[5:], "DELETE")
+        self._err(404, "not found")
+
     def do_GET(self):
         path = self.path.split("?", 1)[0].rstrip("/")
         if path == "/health":
             return self._json(200, {"ok": True})
+        if path.startswith("/oauth/"):
+            return self._oauth(path)
+        if path.startswith("/mcp/"):
+            return conn.handle_mcp(self, path[5:], "GET")
         if path.startswith("/media/"):
             return self._media(path, view="view=1" in self.path.partition("?")[2].split("&"))
         if not self._auth():
@@ -826,6 +872,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         path = self.path.split("?", 1)[0].rstrip("/")
+        if path.startswith("/mcp/"):  # Hermes profiles, with their own key
+            return conn.handle_mcp(self, path[5:], "POST")
         if not self._auth():
             return self._err(401, "invalid api key")
         if path not in ("/v1/chat/completions", "/chat/completions"):
@@ -980,6 +1028,10 @@ def init() -> None:
         (HOME / "workspace").mkdir(parents=True, exist_ok=True)
         yaml_update(HOME / "config.yaml", {"terminal.cwd": "/workspace" if SANDBOX else None,
                                            **sandbox_block(HOME / "workspace")})
+    if conn.CONN and os.geteuid() == 0:  # the bridge's token store (own volume): only the bridge user
+        conn.TOKENS.mkdir(parents=True, exist_ok=True)
+        os.chown(conn.TOKENS, HERMES_UID, HERMES_UID)
+        os.chmod(conn.TOKENS, 0o700)
     if SANDBOX:  # Hermes' temporary mounts (TMPDIR) must lie in the volume the work containers' daemon sees
         (HOME / "tmp").mkdir(parents=True, exist_ok=True)
         if os.geteuid() == 0:
@@ -1012,6 +1064,14 @@ def init() -> None:
 def main() -> None:
     if "--init" in sys.argv:
         return init()
+    if "--connections" in sys.argv:
+        print(json.dumps(conn.connections()))
+        return
+    if "--disconnect" in sys.argv:
+        i = sys.argv.index("--disconnect")
+        svc, profile = sys.argv[i + 1], sys.argv[i + 2]
+        print(json.dumps({"ok": conn.forget(svc, profile)}))
+        return
     if "--list" in sys.argv:
         users = read_json(USERS, {})
         print(json.dumps([{k: v for k, v in r.items() if k != "key"} | {"id": uid} for uid, r in users.items()]))

@@ -1,5 +1,14 @@
 # Änderungen
 
+## 0.14.0
+- **Hermes mit DocuWare und Microsoft 365**, je über eine eigene App-Registrierung für Hermes. Die App ist getrennt von der für Open WebUI sperrbar und in den Protokollen erkennbar.
+  - **Einrichtung:** DocuWare-Karte und M365-Karte, Feld „App für Hermes“, mit Client-ID und Secret. Die Umleitungs-URL steht jeweils dabei.
+  - **Anmeldung:** Jeder Benutzer meldet sich einmal an. Beim ersten Wunsch schickt Hermes ihm einen Link (`/formica-hermes/oauth/<dienst>/start`). Die Anmeldung läuft im Browser mit PKCE. Formica prüft dabei über Open WebUI, dass der Browser dem Benutzer gehört, dessen Hermes-Profil verbunden wird.
+  - **Zugänge:** Die Hermes-Bridge verwahrt sie in einem eigenen Volume, das nur sie selbst sieht, und erneuert sie automatisch. Hermes erreicht DocuWare und Microsoft 365 über die Bridge mit einem Schlüssel, der an sein Profil gebunden ist. Die Bridge hängt den Zugang des Benutzers an. Hermes und die Arbeitscontainer sehen nie einen Zugang.
+  - **Werkzeuge und Regeln** sind dieselben wie in Open WebUI: DocuWare nur lesend, mit Suche, Auswertung und PDF. Microsoft 365 nach den eingestellten Bereichen, mit denselben Regeln des Wächters: Entwürfe ja, Senden nur an sich selbst.
+  - **Verwaltung:** Die Hermes-Karte zeigt unter „Benutzerprofile“, wer verbunden ist. „Trennen“ löscht einen Zugang.
+  - **Voraussetzung:** „eigener Arbeitscontainer je Benutzer“ oder Hermes ohne Terminal. Sonst kämen Benutzer über die Shell an die Profile anderer.
+
 ## 0.13.6
 - Arbeitscontainer: Die Dateiwerkzeuge von Hermes dürfen jetzt in `/workspace` schreiben. Das Hermes-Image erlaubt Schreiben nur unter `/opt/data`, weshalb Hermes auf die Shell ausweichen musste.
 
