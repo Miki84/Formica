@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.13.2
+- Hermes-Bridge: Anfragen aus Open WebUI werden für Hermes bereinigt. Rollen wie „developer“ werden zu Systemanweisungen, Werkzeugergebnisse und leere Antwort-Platzhalter am Ende fallen weg. Hermes nimmt die letzte Nachricht als neue Frage und meldete sonst „No user message found in messages“.
+- Lehnt Hermes eine Anfrage ab, schreibt die Bridge den Grund und den Aufbau der Nachrichten (Rollen und Arten, ohne Inhalt) in ihr Log.
+
 ## 0.13.1
 - Klarere Meldung, wenn bei Hindsight kein Modell gespeichert ist. Sie sagt jetzt, auf welcher Karte man es einträgt und dort speichert.
 

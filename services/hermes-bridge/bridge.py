@@ -477,6 +477,47 @@ def alias(prefix: str, key: str) -> str:
     return "hermes-agent"
 
 
+def has_text(content) -> bool:
+    if isinstance(content, str):
+        return bool(content.strip())
+    if isinstance(content, list):
+        return any(isinstance(p, dict) and ((p.get("type") in ("text", "input_text") and str(p.get("text") or "").strip())
+                                            or p.get("type") in ("image_url", "input_image")) for p in content)
+    return False
+
+
+def shape(msgs: list) -> str:
+    """Roles and content kinds of a request, without the content (for the log)."""
+    out = []
+    for m in msgs if isinstance(msgs, list) else []:
+        c = m.get("content") if isinstance(m, dict) else None
+        kind = (f"text{len(c)}" if isinstance(c, str) else
+                "parts[" + ",".join(str(p.get("type")) for p in c if isinstance(p, dict)) + "]" if isinstance(c, list)
+                else type(c).__name__)
+        out.append(f"{m.get('role') if isinstance(m, dict) else '?'}:{kind}")
+    return " ".join(out)
+
+
+def tidy_messages(msgs: list) -> list:
+    """Hermes takes the LAST message as the new user turn and only knows system/user/assistant. Open WebUI
+    can send a 'developer' system message, tool results, or an empty assistant placeholder at the end."""
+    out = []
+    for m in msgs:
+        if not isinstance(m, dict):
+            continue
+        role = m.get("role")
+        if role == "developer":
+            m = {**m, "role": "system"}
+        elif role not in ("system", "user", "assistant"):
+            continue
+        out.append(m)
+    while out and out[-1].get("role") != "system" and not (out[-1].get("role") == "user" and has_text(out[-1].get("content"))):
+        if out[-1].get("role") == "user":  # an empty user turn: nothing to answer, leave it to Hermes
+            break
+        out.pop()
+    return out
+
+
 def is_task(body: dict) -> bool:
     """Open WebUI's side tasks (title, tags, follow-ups, queries) start with '### Task:'.
     They go to the plain model, so they neither wait for the agent nor fill its memory."""
@@ -808,6 +849,8 @@ class Handler(BaseHTTPRequestHandler):
         # Hermes brings its own tools; Open WebUI's (web search, memory, skills ...) would only confuse it
         for k in ("tools", "tool_choice", "parallel_tool_calls"):
             body.pop(k, None)
+        if isinstance(body.get("messages"), list):
+            body["messages"] = tidy_messages(body["messages"])
         if MODE == "deploy" and isinstance(body.get("messages"), list):
             body["messages"] = [{"role": "system", "content": DELIVERY_HINT}] + body["messages"]
         self._forward(HERMES_URL + prefix + "/v1/chat/completions", key, body, media=prefix)
@@ -825,6 +868,16 @@ class Handler(BaseHTTPRequestHandler):
             except OSError as e:
                 return self._err(502, f"Hermes nicht erreichbar ({u.hostname}): {e}")
             ctype = r.getheader("Content-Type") or ""
+            if r.status == 400:
+                raw = r.read()
+                log(f"Hermes lehnt die Anfrage ab ({raw[:200].decode('utf-8', 'replace')}); "
+                    f"Nachrichten: {shape(body.get('messages'))}")
+                self.send_response(400)
+                self.send_header("Content-Type", ctype or "application/json")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
             # files Hermes made: only where the bridge can read them (deployed here, same volume)
             local = media is not None and MODE == "deploy" and r.status == 200
             if local and "json" in ctype:
