@@ -105,6 +105,9 @@ DELIVERY_HINT = (
     "images, diagrams, archives, any type and size) is delivered by writing MEDIA:/absolute/path/to/file on its "
     "own line in your final answer: images appear inline, all other files as a download link. Do this for each "
     "deliverable instead of only naming its path, and mention it once, not in code blocks."
+    + (" Your shell, code and file tools run in your own work container: save every deliverable under "
+       "/workspace (e.g. MEDIA:/workspace/report.xlsx). Files elsewhere, such as /tmp, cannot be delivered; copy "
+       "them to /workspace first." if SANDBOX else "")
     + (" Office documents get a view link as PDF automatically. If the user wants a real PDF file, convert with: "
        f"curl -sf -F files=@IN.docx {PREVIEW_URL}/forms/libreoffice/convert -o OUT.pdf" if PREVIEW_URL else ""))
 IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".bmp"}
@@ -265,7 +268,7 @@ def sandbox_block(ws: Path) -> dict:
     if SANDBOX_NET == "packages":
         # Hermes hands these values to its docker client too (to forward them into the container): the
         # client itself then honours HTTPS_PROXY for the daemon, so the daemon must be excluded here
-        no = "localhost,127.0.0.1,hermes-sandbox"
+        no = "localhost,127.0.0.1,hermes-sandbox,docpreview"  # docpreview: PDF conversion for the user
         env.update({"HTTP_PROXY": EGRESS_PROXY, "HTTPS_PROXY": EGRESS_PROXY, "http_proxy": EGRESS_PROXY,
                     "https_proxy": EGRESS_PROXY, "NO_PROXY": no, "no_proxy": no})
     return {"terminal.backend": "docker", "terminal.docker_image": SANDBOX_IMAGE,
@@ -635,9 +638,18 @@ def media_link(raw: str, prefix: str, quiet: bool = False) -> str | None:
 PATH_RE = re.compile(r"""`?(%s/[^\s`"'<>()\[\]]+)`?""" % re.escape(str(HOME)))
 
 
+def missing(raw: str, orig: str) -> str:
+    """A file Hermes names but the user cannot get: a clear note instead of a dead MEDIA line."""
+    name = Path(raw.rstrip(".,;:!?")).name
+    if SANDBOX and not raw.startswith("/workspace"):
+        return (f"\n\n*(Datei „{name}“ liegt außerhalb des Arbeitsordners und kann nicht übergeben werden. "
+                "Schreiben Sie: „Kopiere sie nach /workspace und gib sie mir als Download.“)*\n\n")
+    return f"\n\n*(Datei „{name}“ nicht gefunden oder nicht freigegeben.)*\n\n"
+
+
 def rewrite_media(text: str, prefix: str) -> str:
     if "media:" in text.lower():
-        text = MEDIA_RE.sub(lambda m: media_link(m.group(2), prefix) or m.group(0), text)
+        text = MEDIA_RE.sub(lambda m: media_link(m.group(2), prefix) or missing(m.group(2), m.group(0)), text)
     if str(HOME) + "/" in text:
         text = PATH_RE.sub(lambda m: (media_link(m.group(1), prefix, quiet=True) or m.group(0)).strip(), text)
     return text

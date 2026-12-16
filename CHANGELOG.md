@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.14.2
+- Hermes mit Arbeitscontainer: Hermes erfährt, dass er Dateien für den Benutzer unter `/workspace` speichern muss. Dateien etwa in `/tmp` liegen nur im Container und lassen sich nicht übergeben.
+- Nennt Hermes trotzdem eine Datei, die sich nicht übergeben lässt, zeigt der Chat statt der rohen Zeile „MEDIA:/tmp/…“ einen Hinweis, wie man die Datei doch noch bekommt.
+- Die Dokumentvorschau (PDF-Umwandlung) ist aus dem Arbeitscontainer auch bei „nur Paketquellen“ erreichbar.
+
 ## 0.14.1
 - Hermes mit DocuWare/Microsoft 365: Direkt nach der Anmeldung holt die Bridge die echte Werkzeugliste des Dienstes. Neue Chats aller Benutzer kennen die Werkzeuge damit sofort, auch schon vor deren eigener Anmeldung.
 - Wer in einem Chat verbunden hat, der vor der Anmeldung begonnen wurde, bekommt beim Platzhalter „…_verbinden“ jetzt eine klare Antwort: verbunden, bitte einen neuen Chat beginnen. Bisher kam die verwirrende Meldung „unbekanntes Werkzeug“.
