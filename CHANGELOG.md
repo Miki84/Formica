@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.14.3
+- Behoben: Hermes nutzte Hindsight nicht. Es legte nie eine Bank an und meldete „dependencies missing“.
+  - Ursache: Die Python-Pakete des Hindsight-Plugins baut Hermes bei jedem Start neu auf. Hinter dem eingeschränkten Netz schlägt das fehl („install out of sync“).
+  - Jetzt lädt „Hermes einrichten“ (mit freiem Internet) die Pakete von PyPI und prüft dabei die Prüfsummen: `hindsight-client`, `hindsight-embed` und nur die Abhängigkeiten, die Hermes selbst fehlen. Sie liegen dauerhaft in `/opt/data/formica-pylib`, und Hermes bekommt sie über `PYTHONPATH`.
+
 ## 0.14.2
 - Hermes mit Arbeitscontainer: Hermes erfährt, dass er Dateien für den Benutzer unter `/workspace` speichern muss. Dateien etwa in `/tmp` liegen nur im Container und lassen sich nicht übergeben.
 - Nennt Hermes trotzdem eine Datei, die sich nicht übergeben lässt, zeigt der Chat statt der rohen Zeile „MEDIA:/tmp/…“ einen Hinweis, wie man die Datei doch noch bekommt.

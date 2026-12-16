@@ -1012,6 +1012,103 @@ def hindsight_off(pdir: Path) -> None:
         yaml_update(pdir / "config.yaml", {"memory.provider": None})
 
 
+PYLIB = HOME / "formica-pylib"  # on Hermes' PYTHONPATH (Formica sets it): plugin packages that survive restarts
+HINDSIGHT_PKGS = (("hindsight-client", (0, 10, 1), (2,)), ("hindsight-embed", (0, 10, 3), (2,)),
+                  ("aiohttp-retry", (2, 8, 3), (3,)))
+
+
+def _version(v: str) -> tuple | None:
+    return tuple(int(x) for x in v.split(".")) if re.fullmatch(r"\d+(\.\d+)*", v) else None
+
+
+def _pypi_wheel(name: str, low: tuple = (0,), high: tuple = (10 ** 6,)):
+    """(version, file) of the newest pure-Python wheel of a package within [low, high)."""
+    with urllib.request.urlopen(f"https://pypi.org/pypi/{name}/json", timeout=30) as r:
+        meta = json.loads(r.read())
+    ok = sorted(((_version(v), v) for v in meta.get("releases", {}) if _version(v) and low <= _version(v) < high),
+                reverse=True)
+    return next(((v, f) for _, v in ok for f in meta["releases"][v]
+                 if f.get("packagetype") == "bdist_wheel" and f["filename"].endswith("-none-any.whl")), None)
+
+
+def _missing_in_hermes(dists: list[str]) -> list[str]:
+    """Which distributions Hermes' own environment lacks (asked of Hermes' interpreter)."""
+    py = Path(HERMES_BIN).with_name("python")
+    if not py.exists() or not dists:
+        return []
+    code = ("import importlib.metadata as m, json, sys\nout=[]\nfor d in json.loads(sys.argv[1]):\n"
+            "    try: m.version(d)\n    except m.PackageNotFoundError: out.append(d)\nprint(json.dumps(out))")
+    r = subprocess.run([str(py), "-I", "-c", code, json.dumps(dists)], capture_output=True, text=True, timeout=60)
+    try:
+        return json.loads(r.stdout.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return []
+
+
+def _requires(dist_info: Path) -> list[str]:
+    out = []
+    for ln in (dist_info / "METADATA").read_text(errors="replace").splitlines():
+        if ln.startswith("Requires-Dist:") and "extra ==" not in ln:
+            out.append(re.split(r"[\s;<>=!~\[(]", ln.split(":", 1)[1].strip(), maxsplit=1)[0])
+    return out
+
+
+def hindsight_deps() -> None:
+    """The Hindsight plugin's own Python packages. Hermes would build them into /opt/data/installs at every
+    start, which fails behind the restricted network; this step has free internet and puts pure-Python wheels
+    into PYLIB (on Hermes' PYTHONPATH): the plugin packages and whatever of their dependencies Hermes'
+    environment lacks, never a second copy of something Hermes ships."""
+    import io
+    import zipfile
+    stamp = PYLIB / ".formica.json"
+    want = {}
+    try:
+        for name, low, high in HINDSIGHT_PKGS:
+            hit = _pypi_wheel(name, low, high)
+            if not hit:
+                log(f"Hindsight-Pakete: kein passendes Paket {name}")
+                return
+            want[name] = hit
+    except (OSError, ValueError) as e:
+        log(f"Hindsight-Pakete: PyPI nicht erreichbar ({e})")
+        return
+    if read_json(stamp, {}).get("top") == {n: v for n, (v, _) in want.items()}:
+        return
+    tmp = PYLIB.with_name(PYLIB.name + ".new")
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir(parents=True)
+    done = set()
+    for _round in range(4):  # the packages, then missing dependencies (of dependencies)
+        for name, (ver, f) in list(want.items()):
+            if name in done:
+                continue
+            with urllib.request.urlopen(f["url"], timeout=120) as r:
+                data = r.read()
+            if hashlib.sha256(data).hexdigest() != f.get("digests", {}).get("sha256"):
+                log(f"Hindsight-Pakete: Prüfsumme von {name} stimmt nicht")
+                shutil.rmtree(tmp, ignore_errors=True)
+                return
+            zipfile.ZipFile(io.BytesIO(data)).extractall(tmp)
+            done.add(name)
+        reqs = sorted({r for d in tmp.glob("*.dist-info") for r in _requires(d)})
+        here = {d.name.split("-")[0].lower().replace("_", "-") for d in tmp.glob("*.dist-info")}
+        missing = [r for r in _missing_in_hermes(reqs) if r.lower().replace("_", "-") not in here]
+        if not missing:
+            break
+        for r in missing:
+            hit = _pypi_wheel(r)
+            if not hit:
+                log(f"Hindsight-Pakete: {r} fehlt Hermes und hat kein reines Python-Paket")
+                continue
+            want[r] = hit
+    write_json(tmp / ".formica.json", {"top": {n: want[n][0] for n, _, _ in HINDSIGHT_PKGS},
+                                       "all": {n: v for n, (v, _) in want.items()}})
+    shutil.rmtree(PYLIB, ignore_errors=True)
+    tmp.rename(PYLIB)
+    chown_tree(PYLIB)
+    log("Hindsight-Pakete bereit: " + ", ".join(f"{n} {v}" for n, (v, _) in want.items()))
+
+
 def install_hindsight_plugin() -> None:
     """Hindsight is a plugin from the Hermes catalog; installed once into the data volume."""
     if (HOME / "plugins" / "hindsight").is_dir():
@@ -1052,6 +1149,10 @@ def init() -> None:
     STATE.mkdir(parents=True, exist_ok=True)
     if HINDSIGHT_URL:
         install_hindsight_plugin()
+        try:
+            hindsight_deps()
+        except Exception as e:  # noqa: BLE001 - memory then stays the built-in one
+            log(f"Hindsight-Pakete: {e}")
         hindsight_profile(HOME)
     else:
         hindsight_off(HOME)
