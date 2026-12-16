@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.14.4
+- Korrektur zu 0.14.3: Der Weg über `PYTHONPATH` wirkt nicht, weil Hermes seine Python-Umgebung abschottet und die Variable verwirft. Er ist wieder entfernt.
+- Stattdessen führt „Hermes einrichten“ (mit freiem Internet) vor jedem Start von Hermes dessen eigene Reparatur `hermes pm repair` aus. Hermes legt die Plugin-Pakete, etwa für Hindsight, damit dauerhaft unter `/opt/data/installs` ab und findet sie beim Start fertig vor. Das Ergebnis steht im Protokoll von „Hermes einrichten“.
+
 ## 0.14.3
 - Behoben: Hermes nutzte Hindsight nicht. Es legte nie eine Bank an und meldete „dependencies missing“.
   - Ursache: Die Python-Pakete des Hindsight-Plugins baut Hermes bei jedem Start neu auf. Hinter dem eingeschränkten Netz schlägt das fehl („install out of sync“).

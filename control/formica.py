@@ -1385,9 +1385,6 @@ def hermes_services(cfg: dict, active: list) -> dict:
             # FORMICA_INIT changes with every setting "Hermes einrichten" writes (memory provider,
             # plugin, model, images): compose then restarts Hermes after it, so Hermes loads them
             "environment": {**({"SEARXNG_URL": env["HB_SEARXNG"]} if env.get("HB_SEARXNG") else {}),
-                            # packages of the Hindsight plugin, put there by "Hermes einrichten" (with free
-                            # internet): Hermes' own rebuild at start fails behind the restricted network
-                            **({"PYTHONPATH": "/opt/data/formica-pylib"} if env.get("HB_HINDSIGHT_URL") else {}),
                             "FORMICA_INIT": hashlib.sha256(json.dumps(env, sort_keys=True).encode())
                             .hexdigest()[:16]},
             "depends_on": deps,
