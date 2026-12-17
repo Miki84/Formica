@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.19.1
+- Hindsight flutet das Modell-Backend nicht mehr. Ab Werk schickt Hindsight bis zu 32 Anfragen gleichzeitig an das Sprachmodell; das ist für Cloud-Anbieter gedacht und belegt auf einem eigenen Cluster alle Plätze, sodass Chat und Hermes warten. Formica begrenzt das jetzt auf **2 gleichzeitig** (einstellbar in der Hindsight-Karte, „gleichzeitig“): Speichern höchstens halb so viele, Zusammenfassen 1, Zeitlimit je Anfrage 5 Minuten statt 2.
+
 ## 0.19.0
 - Embeddings auf der **NVIDIA-GPU dieses Servers**: neue Option unter Einstellungen → Embeddings („Auf der NVIDIA-GPU dieses Servers rechnen“). Der Embeddings-Container läuft dann mit dem CUDA-Image von llama.cpp und lädt das ganze Modell auf die Grafikkarte. Gleiches Modell (bge-m3), die Dokumente müssen nicht neu indexiert werden.
   - Formica prüft vor dem Übernehmen, ob Docker die GPU kennt (NVIDIA-Treiber und Container Toolkit), und sagt sonst, was fehlt.

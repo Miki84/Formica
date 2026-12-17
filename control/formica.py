@@ -612,7 +612,8 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                            # container = one work container per user in Formica's own Docker daemon
                            "sandbox": "off", "sandbox_image": SANDBOX_IMAGE, "sandbox_memory": 4,
                            "sandbox_cpus": 2, "sandbox_idle_hours": 2},
-                "hindsight": {"mode": "deploy", "model": "", "reranker": "local", "url": "", "key": ""},
+                # parallel: language model requests at once (Hindsight's default of 32 floods a local cluster)
+                "hindsight": {"mode": "deploy", "model": "", "reranker": "local", "url": "", "key": "", "parallel": 2},
                 "genui": {"source": "local", "default_on": True},
                 # tenders of the Bekanntmachungsservice (all German notices, national and EU), see RADAR_DEFAULTS
                 "radar": json.loads(json.dumps(RADAR_DEFAULTS)),
@@ -1307,6 +1308,13 @@ def hindsight_endpoint(cfg: dict) -> tuple[str, str]:
     return "http://hindsight:8888", cfg["secrets"]["hindsight_key"]
 
 
+def hs_parallel(st: dict) -> int:
+    try:
+        return max(1, min(32, int(st.get("parallel") or 2)))
+    except (TypeError, ValueError):
+        return 2
+
+
 def hindsight_services(cfg: dict) -> dict:
     """Hindsight (Vectorize) with its own PostgreSQL + pgvector. Language model and
     embeddings come from MyrmidLM / Formica, so it needs no API key of its own."""
@@ -1337,7 +1345,13 @@ def hindsight_services(cfg: dict) -> dict:
                 "HINDSIGHT_API_TENANT_EXTENSION": "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension",
                 "HINDSIGHT_API_TENANT_API_KEY": s["hindsight_key"],
                 "HINDSIGHT_CP_DATAPLANE_API_KEY": s["hindsight_key"], "HINDSIGHT_CP_ACCESS_KEY": s["hindsight_ui"],
-                "HINDSIGHT_API_MODEL_INIT_TIMEOUT": "900"},
+                "HINDSIGHT_API_MODEL_INIT_TIMEOUT": "900",
+                # Hindsight assumes a cloud provider (32 requests at once, 2-minute timeout): on a local cluster
+                # that fills every slot of the models and starves the chat and Hermes
+                "HINDSIGHT_API_LLM_MAX_CONCURRENT": str(hs_parallel(st)),
+                "HINDSIGHT_API_RETAIN_LLM_MAX_CONCURRENT": str(max(1, hs_parallel(st) // 2)),
+                "HINDSIGHT_API_CONSOLIDATION_LLM_MAX_CONCURRENT": "1",
+                "HINDSIGHT_API_LLM_TIMEOUT": "300"},
             "volumes": ["hindsight_cache:/home/hindsight/.cache"], "networks": ["formica"]},
     }
 
@@ -5053,6 +5067,11 @@ class Handler(BaseHTTPRequestHandler):
                             st["url"] = "http://" + st["url"]
                         if ds.get("key"):
                             st["key"] = str(ds["key"]).strip()
+                        if "parallel" in ds:
+                            try:
+                                st["parallel"] = max(1, min(32, int(ds["parallel"])))
+                            except (TypeError, ValueError):
+                                return self._json(400, {"error": "Gleichzeitige Anfragen: Zahl von 1 bis 32"})
                     if sid == "n8n" and isinstance(ds.get("tools"), list):
                         old = st.get("tools") or []
                         tools = []
