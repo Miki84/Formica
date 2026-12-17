@@ -1,5 +1,11 @@
 # Änderungen
 
+## 0.18.0
+- Tiefenprüfung mit **Umfeld-Recherche**: neue Werkzeuge `radar_recherche` und `radar_recherche_lesen`.
+  - Das Radar sucht selbst über SearXNG (Lösung „Websuche“) nach Presse, Ratsbeschlüssen, Planer und Auftraggeber und liest die Seiten. Hermes wählt nur unter den nummerierten Treffern.
+  - Die Suchbegriffe bildet das Radar aus der Ausschreibung, Seiten kommen nur aus den Treffern, Adressen im Firmennetz (auch über Weiterleitungen) sind gesperrt. Eine fremde Seite kann Hermes damit nicht dazu bringen, Daten aus Mails oder DocuWare nach außen zu geben. Der Hermes-Proxy bleibt so eng wie bisher.
+  - Die Analyse hat einen neuen Abschnitt „Umfeld“ mit Quelle je Aussage. Abschaltbar in der Radar-Karte.
+
 ## 0.17.1
 - Tiefenprüfung: `oeffentlichevergabe.de` (die Bekanntmachung selbst) ist für Hermes immer freigegeben. Der Auftrag an Hermes sagt jetzt ausdrücklich, dass er nur die Links der Ausschreibung nutzen soll und keine Suchmaschinen oder anderen Portale.
 

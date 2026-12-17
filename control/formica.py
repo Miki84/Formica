@@ -536,6 +536,7 @@ RADAR_DEFAULTS = {
     "analysis": True,        # in-depth check by the user's Hermes (button in the portal)
     "analysis_prompt": "",   # empty: the built-in one ({id} = the notice)
     "platforms": True,       # Hermes' proxy may reach the tender platforms the notices link to
+    "research": True,        # web research (press, council, planner) by the radar via SearXNG, for Hermes
 }
 
 
@@ -2101,6 +2102,8 @@ def render_compose(cfg: dict) -> dict:
                 "llm": {"url": b.get("url") or "", "key": b.get("key") or "", "model": radar_model(cfg)},
                 "analysis_prompt": rd.get("analysis_prompt") or ""},
                 ensure_ascii=False)}}
+        if "searxng" in active and rd.get("research", True):
+            services["radar"]["environment"]["RADAR_SEARXNG"] = "http://searxng:8080"
         if radar_analysis(cfg):  # Hermes of the user who asks, through the bridge
             services["radar"]["environment"].update({"RADAR_BRIDGE": "http://hermes-bridge:8650",
                                                      "RADAR_BRIDGE_KEY": s["hermes_bridge_key"]})
@@ -5091,7 +5094,7 @@ class Handler(BaseHTTPRequestHandler):
                         for k in ("profile", "model"):
                             if k in ds:
                                 st[k] = str(ds[k]).strip()[:6000]
-                        for k in ("analysis", "platforms"):
+                        for k in ("analysis", "platforms", "research"):
                             if k in ds:
                                 st[k] = bool(ds[k])
                         if "analysis_prompt" in ds:
