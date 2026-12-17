@@ -76,7 +76,9 @@ async function init() {
   showStats();
   for (const id of ["cat","land","min_score","state","open","sort"]) $(id).onchange = load;
   let t; $("q").oninput = () => { clearTimeout(t); t = setTimeout(load, 300); };
-  load();
+  await load();
+  const m = location.hash.match(/^#n=(.+)$/);  // link from the chat: open that notice
+  if (m) detail(decodeURIComponent(m[1])).catch(() => {});
 }
 function showStats() {
   $("stats").textContent = `${ST.notices} Ausschreibungen, ${ST.rated} bewertet` + (ST.from ? `, Daten ${day(ST.from)} bis ${day(ST.to)}` : "")

@@ -403,7 +403,7 @@ def load_config() -> dict:
         changed = False
         for k in ("pg_password", "qdrant_key", "webui_secret", "searxng_secret", "files_key",
                   "hermes_key", "hermes_bridge_key", "hermes_jwt", "hindsight_db", "hindsight_key",
-                  "hindsight_ui", "docuware_key", "terminal_key", "m365read_key"):
+                  "hindsight_ui", "docuware_key", "terminal_key", "m365read_key", "radar_key"):
             if not sec.get(k):
                 sec[k] = secrets.token_hex(24)  # hex: safe inside URLs
                 changed = True
@@ -532,7 +532,52 @@ RADAR_DEFAULTS = {
     "interval_hours": 6, "days_back": 14,
     "view_groups": "",       # Open WebUI groups (from Entra) that see the portal; empty = admins only
     "edit_groups": "",       # groups that set status and notes; admins always
+    "chat_tool": True,       # tools radar_suche/radar_details/... in the chat and for Hermes
 }
+
+
+RADAR_ACCESS_SQL = """WITH RECURSIVE m(user_id, group_id) AS (
+  SELECT user_id, group_id FROM group_member
+  UNION SELECT m.user_id, g.parent_group_id FROM m JOIN "group" g ON g.id = m.group_id
+  WHERE g.parent_group_id IS NOT NULL)
+SELECT u.id, u.role, coalesce(u.name, ''), coalesce(u.email, ''),
+  coalesce(string_agg(DISTINCT lower(g.name), '|'), '') FROM "user" u
+  LEFT JOIN m ON m.user_id = u.id LEFT JOIN "group" g ON g.id = m.group_id GROUP BY u.id, u.role, u.name, u.email"""
+
+
+def radar_access(log=None) -> bool:
+    """Who may use the radar's chat tools: from the Open WebUI groups (inherited ones too), for the radar.
+    Runs at "Übernehmen" and every 10 minutes (group changes from Entra arrive at sign-in)."""
+    cfg = load_config()
+    rd = solution_conf(cfg, "radar")
+    if not rd["enabled"]:
+        return True
+    view = {g.lower() for g in split_groups(rd["settings"].get("view_groups") or "")}
+    edit = {g.lower() for g in split_groups(rd["settings"].get("edit_groups") or "")}
+    code, out = run(compose_cmd("exec", "-T", "postgres", "psql", "-U", "openwebui", "-d", "openwebui",
+                                "-At", "-F", "\t", "-c", RADAR_ACCESS_SQL), timeout=30)
+    if code != 0:
+        (log or print)("Ausschreibungs-Radar, Zugriffe: Datenbank von Open WebUI nicht erreichbar: " + out.strip()[-200:])
+        return True
+    users = {}
+    for ln in out.splitlines():
+        f = ln.split("\t")
+        if len(f) != 5:
+            continue
+        uid, role, name, email, groups = f
+        gs = set(filter(None, groups.split("|")))
+        admin = role == "admin"
+        e = admin or bool(gs & edit)
+        if admin or e or gs & view:
+            users[uid] = {"name": name, "email": email, "admin": admin, "view": True, "edit": e}
+    path = STACK / "radar" / "access.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"users": users}, ensure_ascii=False, indent=1)
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text)  # in place: the radar has the file mounted (a new inode would stay unseen)
+        if log:
+            log(f"Ausschreibungs-Radar: {len(users)} Benutzer mit Zugriff")
+    return True
 
 
 def radar_model(cfg: dict) -> str:
@@ -1433,6 +1478,10 @@ def hermes_services(cfg: dict, active: list) -> dict:
     restricted = hermes_restricted(cfg)
     if deploy and restricted:
         env.update(hermes_relays(cfg)[0])  # model, images and memory through Caddy
+    if deploy and "radar" in active and solution_conf(cfg, "radar")["settings"].get("chat_tool", True):
+        # radar tools for Hermes through the bridge, which names the user (the radar checks his groups)
+        env.update({"HB_RADAR_URL": "http://radar:8000", "HB_RADAR_KEY": s["radar_key"],
+                    "HB_SELF_URL": "http://hermes-bridge:8650"})
     connect = hermes_connect(cfg) if deploy else {}
     if connect:
         env.update({"HB_CONNECT": json.dumps(connect), "HB_PUBLIC_URL": webui_url(cfg).rstrip("/"),
@@ -1754,6 +1803,18 @@ def render_compose(cfg: dict) -> dict:
         # the server acts for the user Open WebUI names: signed, so nobody else can claim to be him
         webui_env.update({"ENABLE_FORWARD_USER_INFO_HEADERS": "true",
                           "FORWARD_USER_INFO_HEADER_JWT_SECRET": s["hermes_jwt"]})
+    rdc = solution_conf(cfg, "radar")["settings"]
+    if "radar" in active and rdc.get("chat_tool", True):
+        # only the groups that may read the radar see the tool (admins always); the radar checks again
+        tool_servers.append({
+            "type": "mcp", "url": "http://radar:8000/mcp", "path": "", "auth_type": "bearer", "key": s["radar_key"],
+            "config": {"enable": True, "access_grants": [
+                {"principal_type": "group", "principal_id": owui_groups()[g], "permission": "read"}
+                for g in split_groups(rdc.get("view_groups") or "") if g in owui_groups()]},
+            "info": {"id": "radar", "name": "Ausschreibungs-Radar",
+                     "description": "Öffentliche Ausschreibungen suchen, die zu den Leistungen des Unternehmens passen"}})
+        webui_env.update({"ENABLE_FORWARD_USER_INFO_HEADERS": "true",
+                          "FORWARD_USER_INFO_HEADER_JWT_SECRET": s["hermes_jwt"]})
     if tool_servers:
         webui_env["TOOL_SERVER_CONNECTIONS"] = json.dumps(tool_servers)
     if "terminal" in active:
@@ -2006,12 +2067,17 @@ def render_compose(cfg: dict) -> dict:
                 {"DW_FILES": "/files", "DW_FILES_URL": webui_url(cfg).rstrip("/") + "/formica-files"})
     if "radar" in active:
         rd = solution_conf(cfg, "radar")["settings"]
+        (STACK / "radar").mkdir(parents=True, exist_ok=True)
+        if not (STACK / "radar" / "access.json").exists():
+            (STACK / "radar" / "access.json").write_text('{"users": {}}\n')
         b = cfg["backend"]
         services["radar"] = {
             "image": IMAGES["radar"], "restart": "unless-stopped", "networks": ["formica"],
             "command": ["python3", "-u", "/app/radar.py"],
-            "volumes": [str(HOME / "app" / "services" / "radar") + ":/app:ro", "radar_data:/data"],
-            "environment": {"RADAR_BASE": "/radar", "RADAR_CONFIG": json.dumps({
+            "volumes": [str(HOME / "app" / "services" / "radar") + ":/app:ro", "radar_data:/data",
+                        "./radar/access.json:/access.json:ro"],
+            "environment": {"RADAR_BASE": "/radar", "RADAR_MCP_KEY": s["radar_key"], "RADAR_JWT_SECRET": s["hermes_jwt"],
+                            "RADAR_PUBLIC": webui_url(cfg).rstrip("/") + "/radar", "RADAR_CONFIG": json.dumps({
                 "categories": rd.get("categories") or [], "min_value": rd.get("min_value") or 0,
                 "works_only": rd.get("works_only", True), "exclude": split_groups(rd.get("exclude") or ""),
                 "profile": rd.get("profile") or "", "interval_hours": rd.get("interval_hours") or 6,
@@ -2311,6 +2377,8 @@ def apply_stack(pull: bool = False) -> bool:
         steps.append(docuware_sync)
     if wanted_groups(cfg):
         steps.append(groups_sync)
+    if solution_conf(cfg, "radar")["enabled"]:
+        steps.append(radar_access)
     if user_sso(cfg):
         steps.append(user_names_fix)
     if hermes_sandbox(cfg):
@@ -2550,7 +2618,9 @@ def openui_sync(log) -> bool:
 def wanted_groups(cfg: dict) -> list[str]:
     """Open WebUI groups that n8n tools or Open Terminal are limited to."""
     n8n = [g for t in n8n_tools(cfg) for g in t["groups"]] if solution_conf(cfg, "n8n")["enabled"] else []
-    return sorted(set(n8n) | set(terminal_groups(cfg)))
+    rd = solution_conf(cfg, "radar")
+    radar = split_groups(rd["settings"].get("view_groups") or "") if rd["enabled"] else []
+    return sorted(set(n8n) | set(terminal_groups(cfg)) | set(radar))
 
 
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
@@ -4008,6 +4078,11 @@ def cleanup_watch() -> None:
                 sandbox_idle_stop(cfg)
             except Exception as e:  # noqa: BLE001
                 log(f"Arbeitscontainer: {e}")
+            try:
+                if solution_conf(cfg, "radar")["enabled"] and cfg.get("applied"):
+                    radar_access()
+            except Exception as e:  # noqa: BLE001
+                log(f"Ausschreibungs-Radar, Zugriffe: {e}")
             auto = cfg["cleanup"].get("auto", True)
             new_version = (CLEANUP_MARK.read_text().strip() if CLEANUP_MARK.exists() else "") != version()
             d = disk_state()
@@ -4994,6 +5069,8 @@ class Handler(BaseHTTPRequestHandler):
                         for k in ("profile", "model"):
                             if k in ds:
                                 st[k] = str(ds[k]).strip()[:6000]
+                        if "chat_tool" in ds:
+                            st["chat_tool"] = bool(ds["chat_tool"])
                         if "works_only" in ds:
                             st["works_only"] = bool(ds["works_only"])
                         for k in ("view_groups", "edit_groups", "exclude"):

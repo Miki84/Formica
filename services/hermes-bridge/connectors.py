@@ -31,6 +31,10 @@ CA = ENV("HB_CA") or ""
 SECRET = (ENV("HB_JWT_SECRET") or ENV("HB_KEY") or "").encode()
 SELF = ENV("HB_SELF_URL") or "http://hermes-bridge:8650"
 NAMES = {"docuware": "DocuWare", "m365": "Microsoft 365"}
+# Ausschreibungs-Radar: no sign-in, the bridge tells the radar which user the profile belongs to
+RADAR_URL = (ENV("HB_RADAR_URL") or "").rstrip("/")
+RADAR_KEY = ENV("HB_RADAR_KEY") or ""
+uid_of_profile = lambda profile: None  # noqa: E731 - set by the bridge (users.json)
 SERVICES = tuple(NAMES)
 LOCK = threading.Lock()
 _pending: dict = {}   # state -> sign-in in progress
@@ -70,7 +74,34 @@ def mcp_block(profile: str | None) -> dict:
         out[f"mcp_servers.{svc}"] = ({
             "url": f"{SELF}/mcp/{svc}", "headers": {"Authorization": f"Bearer {profile_key(profile)}"},
             "timeout": 300, "connect_timeout": 30} if on else None)
+    out["mcp_servers.radar"] = ({
+        "url": f"{SELF}/mcp/radar", "headers": {"Authorization": f"Bearer {profile_key(profile)}"},
+        "timeout": 120, "connect_timeout": 30} if profile and RADAR_URL and RADAR_KEY else None)
     return out
+
+
+def radar_mcp(h, method: str, raw: bytes, profile: str, send) -> None:
+    """Through to the radar for the user of this profile (the radar checks his groups)."""
+    uid = uid_of_profile(profile)
+    if not uid:
+        return send(403, b'{"error":"Profil ohne Benutzer"}')
+    up = urllib.parse.urlsplit(RADAR_URL)
+    c = http.client.HTTPConnection(up.hostname, up.port or 80, timeout=120)
+    headers = {"Authorization": "Bearer " + hmac.new(RADAR_KEY.encode(), ("hermes:" + uid).encode(),
+                                                     hashlib.sha256).hexdigest(), "X-Radar-User": uid}
+    for k in ("Content-Type", "Accept", "Mcp-Session-Id", "Mcp-Protocol-Version"):
+        if h.headers.get(k):
+            headers[k] = h.headers[k]
+    if raw:
+        headers["Content-Length"] = str(len(raw))
+    try:
+        c.request(method, (up.path or "") + "/mcp", body=raw or None, headers=headers)
+        r = c.getresponse()
+        return send(r.status, r.read(), r.getheader("Content-Type") or "application/json")
+    except (OSError, http.client.HTTPException) as e:
+        return send(502, json.dumps({"error": f"Ausschreibungs-Radar nicht erreichbar: {e}"}).encode())
+    finally:
+        c.close()
 
 
 # ---------------------------------------------------------------------------
@@ -401,6 +432,8 @@ def handle_mcp(h, svc: str, method: str) -> None:
     n = int(h.headers.get("Content-Length") or 0)
     raw = h.rfile.read(n) if n else b""
     profile = profile_of_key((h.headers.get("Authorization") or "")[7:].strip())
+    if svc == "radar" and profile and RADAR_URL:
+        return radar_mcp(h, method, raw, profile, send)
     if svc not in CONN or not profile:
         return send(401, b'{"error":"invalid key"}')
     try:

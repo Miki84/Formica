@@ -6,6 +6,9 @@ Formica names. Standard library only.
 Data: one export per publication day (OCDS JSON, and eForms XML for deadlines and values the OCDS lacks).
 Notices are kept per procedure (newest version wins). Award notices are not kept.
 """
+import base64
+import hashlib
+import hmac
 import io
 import json
 import os
@@ -43,6 +46,10 @@ INTERVAL = float(CFG.get("interval_hours") or 6) * 3600
 DAYS_BACK = int(CFG.get("days_back") or 14)
 VIEW = [g.lower() for g in CFG.get("view_groups") or []]
 EDIT = [g.lower() for g in CFG.get("edit_groups") or []]
+MCP_KEY = ENV("RADAR_MCP_KEY") or ""          # Open WebUI and the Hermes bridge (chat tools)
+JWT_SECRET = ENV("RADAR_JWT_SECRET") or ""    # Open WebUI signs the user who asks (X-OpenWebUI-User-Jwt)
+ACCESS = Path(ENV("RADAR_ACCESS") or "/access.json")  # who may read/change, written by Formica from the groups
+PUBLIC = (ENV("RADAR_PUBLIC") or "").rstrip("/")      # portal address for links in the chat
 STATES = ("neu", "interessant", "in Bearbeitung", "angeboten", "abgelehnt")
 LOCK = threading.Lock()
 _wake = threading.Event()
@@ -517,6 +524,12 @@ def notice_rows(q: dict) -> list[dict]:
     if q.get("open") == "1":
         where.append("(n.deadline = '' OR n.deadline >= ?)")
         args.append(date.today().isoformat())
+    if q.get("since"):
+        where.append("n.published >= ?")
+        args.append(q["since"])
+    if q.get("deadline_to"):
+        where.append("n.deadline != '' AND n.deadline <= ?")
+        args.append(q["deadline_to"] + "T23:59:59")
     if q.get("state"):
         if q["state"] == "neu":
             where.append("(s.state IS NULL OR s.state = 'neu')")
@@ -529,7 +542,7 @@ def notice_rows(q: dict) -> list[dict]:
         rows = c.execute(f"""SELECT n.key, n.kind, n.title, n.buyer, n.city, n.land, n.value, n.currency, n.deadline,
             n.published, n.url, n.categories, r.score, r.summary, r.category, s.state, s.by, s.at
             FROM notices n LEFT JOIN ratings r ON r.key=n.key LEFT JOIN states s ON s.key=n.key
-            WHERE {' AND '.join(where)} ORDER BY {order} LIMIT 500""", args).fetchall()
+            WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?""", args + [int(q.get("limit") or 500)]).fetchall()
     return [dict(r) | {"categories": json.loads(r["categories"] or "[]")} for r in rows]
 
 
@@ -582,6 +595,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         path, q = self.route()
+        if self.path.split("?")[0].rstrip("/") == "/mcp":
+            return self.send(405, {"error": "nur POST"})
         if path == "/health":
             return self.send(200, {"ok": True})
         user = user_of(self)
@@ -604,10 +619,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200 if d else 404, d or {"error": "nicht gefunden"})
         self.send(404, {"error": "nicht gefunden"})
 
+    def do_DELETE(self):
+        self.send(200, {})
+
     def do_POST(self):
         path, _ = self.route()
         n = int(self.headers.get("Content-Length") or 0)
         raw = self.rfile.read(n) if n else b""
+        if self.path.split("?")[0].rstrip("/") == "/mcp":  # inside the network only, not under /radar/
+            return mcp(self, raw)
         user = user_of(self)
         if not user or not user["view"]:
             return self.send(401, {"error": "kein Zugriff"})
@@ -644,6 +664,215 @@ class Handler(BaseHTTPRequestHandler):
             _wake.set()
             return self.send(200, {"ok": True})
         self.send(404, {"error": "nicht gefunden"})
+
+
+# ---------------------------------------------------------------------------
+# chat tools (MCP): Open WebUI and Hermes ask for the user they act for
+# ---------------------------------------------------------------------------
+
+_access = {"mtime": 0.0, "users": {}}
+
+
+def access_of(uid: str) -> dict | None:
+    try:
+        m = ACCESS.stat().st_mtime
+        if m != _access["mtime"]:
+            _access.update(users=json.loads(ACCESS.read_text()).get("users") or {}, mtime=m)
+    except (OSError, ValueError):
+        pass
+    u = _access["users"].get(uid)
+    return u if u and u.get("view") else None
+
+
+def b64url(s: str) -> bytes:
+    return base64.urlsafe_b64decode(s + "=" * (-len(s) % 4))
+
+
+def jwt_user(token: str) -> str:
+    head, body, sig = token.split(".")
+    want = hmac.new(JWT_SECRET.encode(), f"{head}.{body}".encode(), hashlib.sha256).digest()
+    if json.loads(b64url(head)).get("alg") != "HS256" or not hmac.compare_digest(want, b64url(sig)):
+        raise PermissionError("Benutzerkennung ungültig")
+    claims = json.loads(b64url(body))
+    if int(claims.get("exp") or 0) < time.time() - 30:
+        raise PermissionError("Benutzerkennung abgelaufen")
+    return str(claims.get("sub") or claims.get("id") or "")
+
+
+def mcp_user(h) -> dict | None:
+    """The user a chat tool call is for: Open WebUI (service key + signed user) or the Hermes bridge
+    (key derived for that user)."""
+    auth = (h.headers.get("Authorization") or "")[7:].strip()
+    uid = h.headers.get("X-Radar-User") or ""
+    if uid and MCP_KEY and hmac.compare_digest(
+            auth, hmac.new(MCP_KEY.encode(), ("hermes:" + uid).encode(), hashlib.sha256).hexdigest()):
+        pass
+    elif MCP_KEY and hmac.compare_digest(auth, MCP_KEY) and JWT_SECRET and h.headers.get("X-OpenWebUI-User-Jwt"):
+        try:
+            uid = jwt_user(h.headers["X-OpenWebUI-User-Jwt"])
+        except (PermissionError, ValueError, KeyError):
+            return None
+    else:
+        return None
+    a = access_of(uid)
+    return {"id": uid, **a} if a else {"id": uid, "view": False}
+
+
+def link(key: str) -> str:
+    return f"{PUBLIC}/#n={urllib.parse.quote(key, safe='')}" if PUBLIC else ""
+
+
+def eur(v) -> str:
+    return f"{v:,.0f} €".replace(",", ".") if isinstance(v, (int, float)) else "unbekannt"
+
+
+def t_search(user, a: dict):
+    q = {"q": str(a.get("text") or "").strip(), "cat": a.get("kategorie") or "", "land": a.get("bundesland") or "",
+         "min_score": a.get("min_score") or "", "open": "0" if a.get("nur_offene_fristen") is False else "1",
+         "state": a.get("status") or "", "since": a.get("veroeffentlicht_ab") or "",
+         "deadline_to": a.get("frist_bis") or "", "sort": {"bewertung": "score", "frist": "frist", "wert": "wert",
+                                                           "neueste": ""}.get(a.get("sortierung") or "bewertung", "score"),
+         "limit": max(1, min(25, int(a.get("anzahl") or 10)))}
+    rows = notice_rows({k: v for k, v in q.items() if v not in ("", None)})
+    return {"treffer": len(rows), "hinweis": "Höchstens 25 Treffer je Abfrage; Details mit radar_details(id).",
+            "ausschreibungen": [{
+                "id": r["key"], "titel": r["title"], "auftraggeber": r["buyer"],
+                "ort": ", ".join(x for x in (r["city"], r["land"]) if x), "wert": eur(r["value"]),
+                "frist": r["deadline"][:16].replace("T", " ") or "unbekannt", "veroeffentlicht": r["published"][:10],
+                "kategorien": r["categories"], "score": r["score"], "zusammenfassung": (r["summary"] or "")[:400],
+                "status": r["state"] or "neu", "link": link(r["key"])} for r in rows]}
+
+
+def t_details(user, a: dict):
+    d = notice_detail(str(a.get("id") or ""))
+    if not d:
+        raise KeyError("Ausschreibung nicht gefunden (id aus radar_suche verwenden)")
+    return {"id": d["key"], "titel": d["title"], "art": d["kind"], "auftraggeber": d["buyer"],
+            "ort": ", ".join(x for x in (d["city"], d["land"]) if x), "wert": eur(d["value"]),
+            "frist": d["deadline"][:16].replace("T", " ") or "unbekannt", "veroeffentlicht": d["published"][:10],
+            "verfahren": d["procedure"], "cpv": d["cpvs"], "kategorien": d["categories"],
+            "bewertung": {"score": d["score"], "kategorie": d["category"], "zusammenfassung": d["summary"],
+                          "begruendung": d["reason"], **(d["details"] or {})},
+            "status": d["state"] or "neu", "notiz": d["note"] or "", "status_von": d["by"] or "",
+            "bekanntmachung": d["url"], "unterlagen": d["documents"], "portal": link(d["key"]),
+            "beschreibung": (d["description"] or "")[:8000]}
+
+
+def t_status(user, a: dict):
+    if not user.get("edit"):
+        raise PermissionError("Sie dürfen im Ausschreibungs-Radar nur lesen.")
+    key, state = str(a.get("id") or ""), a.get("status")
+    if state not in STATES:
+        raise ValueError("Status: " + ", ".join(STATES))
+    if not notice_detail(key):
+        raise KeyError("Ausschreibung nicht gefunden")
+    with LOCK, db() as c:
+        old = c.execute("SELECT note FROM states WHERE key=?", (key,)).fetchone()
+        note = str(a["notiz"])[:2000] if a.get("notiz") is not None else (old["note"] if old else "")
+        c.execute("INSERT OR REPLACE INTO states VALUES (?,?,?,?,?)",
+                  (key, state, note, user.get("name") or "Chat", datetime.now().isoformat(timespec="seconds")))
+    return {"ok": True, "status": state, "notiz": note}
+
+
+def t_overview(user, a: dict):
+    since = a.get("seit") or (date.today() - timedelta(days=7)).isoformat()
+    with db() as c:
+        rows = c.execute("""SELECT n.categories, n.land, r.score, s.state FROM notices n
+            LEFT JOIN ratings r ON r.key=n.key LEFT JOIN states s ON s.key=n.key
+            WHERE n.published >= ? AND (n.deadline = '' OR n.deadline >= ?)""", (since, date.today().isoformat())).fetchall()
+    cats, lands, states = {}, {}, {}
+    for r in rows:
+        for cat in json.loads(r["categories"] or "[]"):
+            cats[cat] = cats.get(cat, 0) + 1
+        lands[r["land"] or "unbekannt"] = lands.get(r["land"] or "unbekannt", 0) + 1
+        states[r["state"] or "neu"] = states.get(r["state"] or "neu", 0) + 1
+    return {"seit": since, "offene_ausschreibungen": len(rows),
+            "ab_score_70": sum(1 for r in rows if (r["score"] or 0) >= 70),
+            "noch_nicht_bewertet": sum(1 for r in rows if r["score"] is None),
+            "nach_kategorie": cats, "nach_bundesland": dict(sorted(lands.items(), key=lambda x: -x[1])),
+            "nach_status": states, "kategorien": [c.get("name") for c in CATEGORIES],
+            "bundeslaender": sorted(set(NUTS_LAND.values())), "status_werte": list(STATES), "portal": PUBLIC + "/"}
+
+
+S = {"type": "string"}
+MCP_TOOLS = {
+    "radar_suche": (t_search, "Öffentliche Ausschreibungen im Ausschreibungs-Radar suchen (bereits nach den Leistungen "
+                    "des Unternehmens gefiltert und mit Score 0-100 bewertet). Liefert kompakte Treffer mit id und Link.", {
+        "type": "object", "properties": {
+            "text": {**S, "description": "Suchwort in Titel, Beschreibung, Auftraggeber oder Ort"},
+            "kategorie": {**S, "description": "Kategorie, siehe radar_uebersicht"},
+            "bundesland": {**S, "description": "z. B. Hessen"},
+            "min_score": {"type": "integer", "description": "Mindest-Score, z. B. 70 für sehr passende"},
+            "nur_offene_fristen": {"type": "boolean", "description": "Standard true"},
+            "status": {**S, "enum": list(STATES)},
+            "veroeffentlicht_ab": {**S, "description": "JJJJ-MM-TT"},
+            "frist_bis": {**S, "description": "JJJJ-MM-TT: Frist endet spätestens an diesem Tag"},
+            "sortierung": {**S, "enum": ["bewertung", "frist", "wert", "neueste"]},
+            "anzahl": {"type": "integer", "description": "1-25, Standard 10"}}}),
+    "radar_details": (t_details, "Alle Angaben zu einer Ausschreibung: Beschreibung, Bewertung mit Begründung, Frist, "
+                      "Links zur Bekanntmachung und zu den Vergabeunterlagen, Status und Notiz.", {
+        "type": "object", "properties": {"id": {**S, "description": "id aus radar_suche"}}, "required": ["id"]}),
+    "radar_status": (t_status, "Status und Notiz einer Ausschreibung setzen (nur mit Schreibrecht). Nur auf "
+                     "ausdrücklichen Wunsch des Benutzers.", {
+        "type": "object", "properties": {"id": S, "status": {**S, "enum": list(STATES)},
+                                         "notiz": {**S, "description": "ersetzt die bisherige Notiz"}},
+        "required": ["id", "status"]}),
+    "radar_uebersicht": (t_overview, "Überblick über die offenen Ausschreibungen: Anzahl nach Kategorie, Bundesland und "
+                         "Status, dazu die gültigen Kategorien und Statuswerte für radar_suche.", {
+        "type": "object", "properties": {"seit": {**S, "description": "veröffentlicht ab JJJJ-MM-TT, Standard 7 Tage"}}}),
+}
+
+
+def mcp(h, raw: bytes) -> None:
+    user = mcp_user(h)
+    if not user:
+        return h.send(401, {"error": "Schlüssel oder Benutzerkennung fehlt"})
+    try:
+        msg = json.loads(raw or b"{}")
+    except ValueError:
+        return h.send(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "JSON"}})
+    out = [r for r in (mcp_rpc(user, m) for m in (msg if isinstance(msg, list) else [msg])) if r is not None]
+    if not out:
+        h.send_response(202)
+        h.send_header("Content-Length", "0")
+        return h.end_headers()
+    h.send(200, out if isinstance(msg, list) else out[0])
+
+
+def mcp_rpc(user: dict, m: dict):
+    mid, method, params = m.get("id"), m.get("method"), m.get("params") or {}
+    if mid is None:
+        return None
+
+    def ok(result):
+        return {"jsonrpc": "2.0", "id": mid, "result": result}
+    if method == "initialize":
+        return ok({"protocolVersion": params.get("protocolVersion") or "2025-03-26",
+                   "capabilities": {"tools": {"listChanged": False}},
+                   "serverInfo": {"name": "Ausschreibungs-Radar", "version": VERSION},
+                   "instructions": "Öffentliche Ausschreibungen aus ganz Deutschland, nach den Leistungen des "
+                                   "Unternehmens gefiltert und bewertet. radar_suche für Listen, radar_details für eine "
+                                   "Ausschreibung. Immer den Link angeben. Score und Zusammenfassung sind eine "
+                                   "Einschätzung des Sprachmodells, keine Prüfung der Unterlagen."})
+    if method == "ping":
+        return ok({})
+    if method == "tools/list":
+        # without access, no tools: the model does not even see the radar
+        return ok({"tools": [{"name": n, "description": d, "inputSchema": sc} for n, (_f, d, sc) in MCP_TOOLS.items()
+                             if user["view"] and (n != "radar_status" or user.get("edit"))]})
+    if method == "tools/call":
+        name, args = params.get("name"), params.get("arguments") or {}
+        if name not in MCP_TOOLS:
+            return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32602, "message": f"unbekanntes Werkzeug {name}"}}
+        try:
+            if not user["view"]:
+                raise PermissionError("Kein Zugriff auf das Ausschreibungs-Radar (Gruppe fehlt).")
+            res = MCP_TOOLS[name][0](user, args)
+            log(f"{name} für {user.get('email') or user['id']}")
+            return ok({"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False, separators=(",", ":"))}]})
+        except (PermissionError, KeyError, ValueError, TypeError) as e:
+            return ok({"content": [{"type": "text", "text": f"Fehler: {e}"}], "isError": True})
+    return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unbekannt: {method}"}}
 
 
 PAGE_LOGIN = """<!doctype html><html lang=de><meta charset=utf-8><title>Ausschreibungs-Radar</title>

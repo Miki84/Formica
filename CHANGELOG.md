@@ -1,5 +1,12 @@
 # Änderungen
 
+## 0.16.0
+- Ausschreibungs-Radar im Chat und für Hermes: neues Werkzeug **„Ausschreibungs-Radar“**.
+  - `radar_suche` (Text, Kategorie, Bundesland, Mindest-Score, Status, Frist bis, veröffentlicht ab, Sortierung), `radar_details` (Beschreibung, Bewertung, Unterlagen-Links), `radar_uebersicht` (Anzahlen nach Kategorie, Bundesland, Status) und `radar_status` (Status und Notiz setzen, nur mit Schreibrecht).
+  - Jeder Treffer hat einen Link, der die Ausschreibung direkt im Portal öffnet.
+  - Rechte wie im Portal: In Open WebUI sehen nur die Lesegruppen das Werkzeug. Hermes bekommt die Werkzeuge über die Hermes-Bridge, die dem Radar den Benutzer nennt; ohne Gruppe sieht Hermes das Radar gar nicht. Gruppen aus Entra werden mit Untergruppen berücksichtigt und alle zehn Minuten abgeglichen.
+  - Abschaltbar in der Radar-Karte („im Chat und für Hermes“).
+
 ## 0.15.2
 - Ausschreibungs-Radar: Einstellungen aus Formica wirken jetzt auch rückwirkend.
   - Geänderte Kategorien, Mindestwert, „nur Bauleistungen“ oder Ausschlusswörter lesen den ganzen Zeitraum mit dem neuen Filter neu ein. Was nicht mehr passt, verschwindet; Ausschreibungen mit Status oder Notiz bleiben. Vorhandene Bewertungen bleiben erhalten.

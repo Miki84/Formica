@@ -386,6 +386,13 @@ def profile_of_uid(uid: str) -> str | None:
     return rec["profile"] if rec and (HOME / "profiles" / rec["profile"]).is_dir() else None
 
 
+def uid_of_profile(profile: str) -> str | None:
+    return next((uid for uid, r in read_json(USERS, {}).items() if r.get("profile") == profile), None)
+
+
+conn.uid_of_profile = uid_of_profile
+
+
 def profile_for(user: dict) -> tuple[str, str]:
     """(path prefix, key) of the user's Hermes profile; '' prefix = default profile."""
     if not PER_USER:
