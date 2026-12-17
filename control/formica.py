@@ -2104,6 +2104,8 @@ def render_compose(cfg: dict) -> dict:
                 ensure_ascii=False)}}
         if "searxng" in active and rd.get("research", True):
             services["radar"]["environment"]["RADAR_SEARXNG"] = "http://searxng:8080"
+            if cfg["rag"]["docling"]:  # PDFs (council papers) and Office files found by the research
+                services["radar"]["environment"]["RADAR_DOCLING"] = "http://docling:5001"
         if radar_analysis(cfg):  # Hermes of the user who asks, through the bridge
             services["radar"]["environment"].update({"RADAR_BRIDGE": "http://hermes-bridge:8650",
                                                      "RADAR_BRIDGE_KEY": s["hermes_bridge_key"]})

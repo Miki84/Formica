@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.18.1
+- Umfeld-Recherche liest jetzt auch **PDFs und Office-Dateien** (z. B. Ratsvorlagen, Beschlüsse, Haushaltspläne) über Docling, bis 30 MB je Datei. Dafür muss Docling in Formica eingeschaltet sein (Standard).
+
 ## 0.18.0
 - Tiefenprüfung mit **Umfeld-Recherche**: neue Werkzeuge `radar_recherche` und `radar_recherche_lesen`.
   - Das Radar sucht selbst über SearXNG (Lösung „Websuche“) nach Presse, Ratsbeschlüssen, Planer und Auftraggeber und liest die Seiten. Hermes wählt nur unter den nummerierten Treffern.

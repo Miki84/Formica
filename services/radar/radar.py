@@ -58,6 +58,7 @@ BRIDGE_KEY = ENV("RADAR_BRIDGE_KEY") or ""
 EGRESS = ENV("RADAR_EGRESS") or ""                    # file of platform domains for Hermes' proxy
 ANALYSIS_PROMPT = CFG.get("analysis_prompt") or ""
 SEARXNG = (ENV("RADAR_SEARXNG") or "").rstrip("/")    # web research for the in-depth check
+DOCLING = (ENV("RADAR_DOCLING") or "").rstrip("/")    # PDFs and Office files of the research as text
 ANALYSIS_PARALLEL = 2
 STATES = ("neu", "interessant", "in Bearbeitung", "angeboten", "abgelehnt")
 LOCK = threading.Lock()
@@ -828,12 +829,18 @@ def page_text(url: str, limit: int = 7000) -> str:
         raise ValueError("keine öffentliche Adresse")
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (compatible; Formica-Radar)",
                                                "Accept": "text/html,text/plain;q=0.9,*/*;q=0.5"})
-    with _web.open(req, timeout=25) as r:
+    with _web.open(req, timeout=60) as r:
         ctype = (r.headers.get("Content-Type") or "").lower()
-        raw = r.read(3_000_000)
-    if "pdf" in ctype or raw[:5] == b"%PDF-":
-        return "(PDF: hier nicht lesbar; Hermes kann es im Arbeitscontainer laden, falls die Adresse freigegeben ist)"
-    text = raw.decode(r.headers.get_content_charset() or "utf-8", "replace")
+        raw = r.read(30_000_000)
+        charset = r.headers.get_content_charset()
+    office = ("pdf" in ctype or raw[:5] == b"%PDF-" or "officedocument" in ctype or "msword" in ctype
+              or re.search(r"\.(pdf|docx?|xlsx?|pptx?)$", u.path, re.I))
+    if office:
+        if not DOCLING:
+            return "(Dokument: ohne Docling in Formica nicht lesbar)"
+        name = (u.path.rsplit("/", 1)[-1] or "dokument") + ("" if "." in u.path.rsplit("/", 1)[-1] else ".pdf")
+        return docling_md(raw, name)[:limit * 2]  # council papers are long: a bit more than for web pages
+    text = raw.decode(charset or "utf-8", "replace")
     if "html" in ctype or "<html" in text[:2000].lower():
         text = re.sub(r"(?is)<(script|style|noscript|svg|nav|footer|header)[^>]*>.*?</\1>", " ", text)
         text = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h\d|tr)>", "\n", text)
@@ -841,6 +848,24 @@ def page_text(url: str, limit: int = 7000) -> str:
     text = re.sub(r"[ \t\r\f\v]+", " ", text)
     text = re.sub(r"\n\s*\n+", "\n", text).strip()
     return text[:limit]
+
+
+def docling_md(data: bytes, name: str) -> str:
+    import uuid
+    boundary = uuid.uuid4().hex
+    parts = [f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode()
+             for k, v in (("to_formats", "md"), ("image_export_mode", "placeholder"))]
+    safe = re.sub(r'["\r\n]', "_", name)
+    parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="{safe}"\r\n'
+                 f"Content-Type: application/octet-stream\r\n\r\n".encode() + data + b"\r\n")
+    req = urllib.request.Request(DOCLING + "/v1/convert/file", data=b"".join(parts) + f"--{boundary}--\r\n".encode(),
+                                 headers={"Content-Type": f"multipart/form-data; boundary={boundary}"})
+    with urllib.request.urlopen(req, timeout=600) as r:
+        res = json.loads(r.read())
+    md = (res.get("document") or {}).get("md_content") or ""
+    if not md:
+        raise ValueError(f"Docling: {res.get('errors') or 'kein Text'}")
+    return re.sub(r"<!--\s*image\s*-->", "", md).strip()
 
 
 STOP = {"und", "der", "die", "das", "für", "mit", "von", "des", "im", "in", "am", "an", "zur", "zum", "bei", "auf",
