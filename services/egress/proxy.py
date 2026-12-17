@@ -24,9 +24,29 @@ def log(msg: str) -> None:
     print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
 
 
+# more domains from a file another Formica service keeps (e.g. tender platforms of the Ausschreibungs-Radar),
+# read again when it changes
+ALLOW_FILE = os.environ.get("EG_ALLOW_FILE") or ""
+_extra = {"mtime": 0.0, "domains": []}
+
+
+def extra_domains() -> list:
+    if not ALLOW_FILE:
+        return []
+    try:
+        m = os.stat(ALLOW_FILE).st_mtime
+        if m != _extra["mtime"]:
+            with open(ALLOW_FILE, encoding="utf-8") as f:
+                _extra["domains"] = [ln.strip().lower().strip(".") for ln in f if ln.strip() and not ln.startswith("#")]
+            _extra["mtime"] = m
+    except OSError:
+        _extra["domains"] = []
+    return _extra["domains"]
+
+
 def allowed_name(host: str) -> bool:
     host = host.lower().strip(".")
-    return any(host == d or host.endswith("." + d) for d in ALLOW)
+    return any(host == d or host.endswith("." + d) for d in ALLOW + extra_domains())
 
 
 def resolve_public(host: str, port: int) -> tuple | None:

@@ -50,6 +50,11 @@ MCP_KEY = ENV("RADAR_MCP_KEY") or ""          # Open WebUI and the Hermes bridge
 JWT_SECRET = ENV("RADAR_JWT_SECRET") or ""    # Open WebUI signs the user who asks (X-OpenWebUI-User-Jwt)
 ACCESS = Path(ENV("RADAR_ACCESS") or "/access.json")  # who may read/change, written by Formica from the groups
 PUBLIC = (ENV("RADAR_PUBLIC") or "").rstrip("/")      # portal address for links in the chat
+BRIDGE = (ENV("RADAR_BRIDGE") or "").rstrip("/")      # Hermes bridge: in-depth check by the user's Hermes
+BRIDGE_KEY = ENV("RADAR_BRIDGE_KEY") or ""
+EGRESS = ENV("RADAR_EGRESS") or ""                    # file of platform domains for Hermes' proxy
+ANALYSIS_PROMPT = CFG.get("analysis_prompt") or ""
+ANALYSIS_PARALLEL = 2
 STATES = ("neu", "interessant", "in Bearbeitung", "angeboten", "abgelehnt")
 LOCK = threading.Lock()
 _wake = threading.Event()
@@ -91,6 +96,8 @@ def init_db() -> None:
         CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, fetched TEXT, total INTEGER, kept INTEGER);
         CREATE INDEX IF NOT EXISTS i_pub ON notices(published);
         CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
+        CREATE TABLE IF NOT EXISTS analyses (
+            key TEXT PRIMARY KEY, state TEXT, text TEXT, by TEXT, started TEXT, finished TEXT, error TEXT);
         """)
     settings_changed()
 
@@ -109,7 +116,8 @@ def settings_changed() -> None:
     with LOCK, db() as c:
         old = dict(c.execute("SELECT k, v FROM meta").fetchall())
         if old.get("filter") not in (None, filt):
-            n = c.execute("DELETE FROM notices WHERE key NOT IN (SELECT key FROM states WHERE state != 'neu' OR note != '')").rowcount
+            n = c.execute("""DELETE FROM notices WHERE key NOT IN (SELECT key FROM states WHERE state != 'neu' OR note != '')
+                AND key NOT IN (SELECT key FROM analyses)""").rowcount
             c.execute("DELETE FROM days")
             log(f"Filter geändert: alle Tage werden neu eingelesen ({n} unmarkierte Ausschreibungen entfernt)")
         if old.get("rate") not in (None, rate):
@@ -346,6 +354,27 @@ def enrich(day: date, recs: list[dict]) -> None:
             hit["documents"].append({"title": "Vergabeunterlagen", "url": info["docs"]})
 
 
+def write_platforms() -> None:
+    """Domains of the tender platforms the notices link to: Hermes' proxy lets it fetch the documents there."""
+    if not EGRESS:
+        return
+    hosts = set()
+    with db() as c:
+        for (docs,) in c.execute("SELECT documents FROM notices"):
+            for d in json.loads(docs or "[]"):
+                h = (urllib.parse.urlsplit(d.get("url") or "").hostname or "").lower()
+                if h and "." in h and not re.fullmatch(r"[\d.]+", h):
+                    hosts.add(h[4:] if h.startswith("www.") else h)  # the platform's host, not its whole domain
+    text = "# Vergabeplattformen aus dem Ausschreibungs-Radar (automatisch)\n" + "\n".join(sorted(hosts)) + "\n"
+    try:
+        p = Path(EGRESS)
+        if not p.exists() or p.read_text() != text:
+            p.write_text(text)
+            log(f"{len(hosts)} Vergabeplattformen für Hermes freigegeben")
+    except OSError as e:
+        log(f"Freigabe der Vergabeplattformen: {e}")
+
+
 def fetch_loop() -> None:
     while True:
         _status["fetching"] = True
@@ -366,6 +395,7 @@ def fetch_loop() -> None:
                     _status["last_error"] = f"{day}: {e}"
                     log(f"{day}: Abruf fehlgeschlagen ({e})")
             _status["last_fetch"] = datetime.now().isoformat(timespec="seconds")
+            write_platforms()
         finally:
             _status["fetching"] = False
         _wake.set()  # the rating starts right away
@@ -540,8 +570,9 @@ def notice_rows(q: dict) -> list[dict]:
              "wert": "COALESCE(n.value,-1) DESC"}.get(q.get("sort", ""), "n.published DESC")
     with db() as c:
         rows = c.execute(f"""SELECT n.key, n.kind, n.title, n.buyer, n.city, n.land, n.value, n.currency, n.deadline,
-            n.published, n.url, n.categories, r.score, r.summary, r.category, s.state, s.by, s.at
+            n.published, n.url, n.categories, r.score, r.summary, r.category, s.state, s.by, s.at, a.state AS analysis
             FROM notices n LEFT JOIN ratings r ON r.key=n.key LEFT JOIN states s ON s.key=n.key
+            LEFT JOIN analyses a ON a.key=n.key
             WHERE {' AND '.join(where)} ORDER BY {order} LIMIT ?""", args + [int(q.get("limit") or 500)]).fetchall()
     return [dict(r) | {"categories": json.loads(r["categories"] or "[]")} for r in rows]
 
@@ -556,6 +587,7 @@ def notice_detail(key: str) -> dict | None:
     d = dict(r)
     for k in ("cpvs", "documents", "categories", "details"):
         d[k] = json.loads(d.get(k) or ("{}" if k == "details" else "[]"))
+    d["analysis"] = analysis_of(key)
     return d
 
 
@@ -566,7 +598,8 @@ def stats() -> dict:
         days = c.execute("SELECT MIN(day), MAX(day) FROM days").fetchone()
     return {"notices": n, "rated": rated, "from": days[0], "to": days[1], **_status,
             "categories": [c.get("name") for c in CATEGORIES], "states": STATES, "min_value": MIN_VALUE,
-            "lands": sorted(set(NUTS_LAND.values())), "model": LLM.get("model") or ""}
+            "lands": sorted(set(NUTS_LAND.values())), "model": LLM.get("model") or "",
+            "analysis": bool(BRIDGE and BRIDGE_KEY and JWT_SECRET)}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -655,6 +688,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(403, {"error": "nur Admins"})
             _fetch_now.set()
             return self.send(200, {"ok": True})
+        if path.startswith("/api/notice/") and path.endswith("/analyse"):
+            if not user["edit"]:
+                return self.send(403, {"error": "nur mit Schreibrecht"})
+            try:
+                return self.send(200, {"ok": True, "state": analysis_start(
+                    urllib.parse.unquote(path[len("/api/notice/"):-len("/analyse")]), user)})
+            except (PermissionError, KeyError) as e:
+                return self.send(400, {"error": str(e)})
         if path.startswith("/api/notice/") and path.endswith("/rerate"):
             if not user["edit"]:
                 return self.send(403, {"error": "nur lesen"})
@@ -664,6 +705,92 @@ class Handler(BaseHTTPRequestHandler):
             _wake.set()
             return self.send(200, {"ok": True})
         self.send(404, {"error": "nicht gefunden"})
+
+
+# ---------------------------------------------------------------------------
+# in-depth check by Hermes (the user's own profile, through the bridge)
+# ---------------------------------------------------------------------------
+
+DEFAULT_ANALYSIS = """Tiefenprüfung der Ausschreibung mit der id {id} im Ausschreibungs-Radar.
+
+1. Hole mit radar_details alle Angaben.
+2. Lade die Vergabeunterlagen über die Links (Bekanntmachung, Unterlagen, Vergabeplattform), z. B. mit curl oder Python im Arbeitsordner. Viele Plattformen bieten die Unterlagen ohne Anmeldung als ZIP an. Wenn eine Registrierung nötig ist, notiere das und arbeite mit der Bekanntmachung weiter.
+3. Lies Leistungsverzeichnis, Baubeschreibung, Pläne und Vertragsbedingungen, soweit vorhanden.
+
+Schreibe dann eine Kurzanalyse auf Deutsch mit diesen Abschnitten:
+- Projekt (was, wo, Auftraggeber, Planer)
+- Leistungsumfang für uns (Stahlbau-Tonnage, Fassade, Gewerke, Lose)
+- Termine (Angebotsfrist, Bindefrist, Ausführung)
+- Anforderungen (Eignung, Referenzen, Zertifikate wie EN 1090/Ausführungsklasse, Sicherheiten, Vertragsstrafen)
+- Risiken und Besonderheiten
+- Empfehlung: bieten, genauer prüfen oder nicht bieten, mit Begründung
+- Quellen: welche Dokumente gelesen wurden, was fehlte
+
+Erfinde nichts; was nicht in den Unterlagen steht, als offen kennzeichnen. Antworte nur mit der Analyse."""
+
+_running: set = set()
+_slots = threading.Semaphore(ANALYSIS_PARALLEL)
+
+
+def bridge_jwt(user: dict) -> str:
+    def b64(o) -> str:
+        return base64.urlsafe_b64encode(json.dumps(o, separators=(",", ":")).encode()).rstrip(b"=").decode()
+    now = int(time.time())
+    head = b64({"alg": "HS256", "typ": "JWT"}) + "." + b64(
+        {"sub": user["id"], "email": user.get("email") or "", "name": user.get("name") or "",
+         "role": "admin" if user.get("admin") else "user", "iat": now, "exp": now + 300})
+    sig = hmac.new(JWT_SECRET.encode(), head.encode(), hashlib.sha256).digest()
+    return head + "." + base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
+
+
+def analysis_start(key: str, user: dict) -> str:
+    if not (BRIDGE and BRIDGE_KEY and JWT_SECRET):
+        raise PermissionError("Tiefenprüfung ist nicht eingerichtet (Hermes in Formica einschalten).")
+    if not notice_detail(key):
+        raise KeyError("Ausschreibung nicht gefunden")
+    with LOCK:
+        if key in _running:
+            return "läuft bereits"
+        _running.add(key)
+        with db() as c:
+            c.execute("INSERT OR REPLACE INTO analyses VALUES (?,?,?,?,?,?,?)",
+                      (key, "läuft", "", user.get("name") or "", datetime.now().isoformat(timespec="seconds"), "", ""))
+    threading.Thread(target=analysis_run, args=(key, user), daemon=True).start()
+    return "gestartet"
+
+
+def analysis_run(key: str, user: dict) -> None:
+    text, err = "", ""
+    try:
+        with _slots:
+            prompt = (ANALYSIS_PROMPT or DEFAULT_ANALYSIS).replace("{id}", key)
+            body = json.dumps({"model": "hermes", "stream": False,
+                               "messages": [{"role": "user", "content": prompt}]}).encode()
+            req = urllib.request.Request(BRIDGE + "/v1/chat/completions", data=body, headers={
+                "Content-Type": "application/json", "Authorization": f"Bearer {BRIDGE_KEY}",
+                "X-OpenWebUI-User-Jwt": bridge_jwt(user)})
+            with urllib.request.urlopen(req, timeout=1800) as r:
+                text = (json.loads(r.read())["choices"][0]["message"]["content"] or "").strip()
+            text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+            if not text:
+                err = "Hermes hat keine Analyse geliefert"
+    except urllib.error.HTTPError as e:
+        err = f"Hermes: {e.code} {e.read()[:300].decode('utf-8', 'replace')}"
+    except Exception as e:  # noqa: BLE001 - shown in the portal
+        err = f"Hermes: {e}"
+    with LOCK:
+        _running.discard(key)
+        with db() as c:
+            c.execute("UPDATE analyses SET state=?, text=?, finished=?, error=? WHERE key=?",
+                      ("fertig" if text and not err else "Fehler", text[:60000],
+                       datetime.now().isoformat(timespec="seconds"), err[:500], key))
+    log(f"Tiefenprüfung {key} für {user.get('email')}: {'fertig' if text else err}")
+
+
+def analysis_of(key: str) -> dict | None:
+    with db() as c:
+        r = c.execute("SELECT * FROM analyses WHERE key=?", (key,)).fetchone()
+    return dict(r) if r else None
 
 
 # ---------------------------------------------------------------------------
@@ -755,6 +882,9 @@ def t_details(user, a: dict):
                           "begruendung": d["reason"], **(d["details"] or {})},
             "status": d["state"] or "neu", "notiz": d["note"] or "", "status_von": d["by"] or "",
             "bekanntmachung": d["url"], "unterlagen": d["documents"], "portal": link(d["key"]),
+            "tiefenpruefung": ({"stand": d["analysis"]["state"], "von": d["analysis"]["by"],
+                                "datum": d["analysis"]["finished"] or d["analysis"]["started"],
+                                "text": (d["analysis"]["text"] or "")[:6000]} if d.get("analysis") else None),
             "beschreibung": (d["description"] or "")[:8000]}
 
 
@@ -772,6 +902,19 @@ def t_status(user, a: dict):
         c.execute("INSERT OR REPLACE INTO states VALUES (?,?,?,?,?)",
                   (key, state, note, user.get("name") or "Chat", datetime.now().isoformat(timespec="seconds")))
     return {"ok": True, "status": state, "notiz": note}
+
+
+def t_save_analysis(user, a: dict):
+    key, text = str(a.get("id") or ""), str(a.get("analyse") or "").strip()
+    if not notice_detail(key):
+        raise KeyError("Ausschreibung nicht gefunden")
+    if len(text) < 50:
+        raise ValueError("Analyse fehlt oder ist zu kurz")
+    now = datetime.now().isoformat(timespec="seconds")
+    with LOCK, db() as c:
+        c.execute("INSERT OR REPLACE INTO analyses VALUES (?,?,?,?,?,?,?)",
+                  (key, "fertig", text[:60000], (user.get("name") or "") + " (Chat)", now, now, ""))
+    return {"ok": True, "portal": link(key)}
 
 
 def t_overview(user, a: dict):
@@ -817,6 +960,10 @@ MCP_TOOLS = {
         "type": "object", "properties": {"id": S, "status": {**S, "enum": list(STATES)},
                                          "notiz": {**S, "description": "ersetzt die bisherige Notiz"}},
         "required": ["id", "status"]}),
+    "radar_analyse_speichern": (t_save_analysis, "Eine Tiefenprüfung (Analyse der Vergabeunterlagen) zur Ausschreibung "
+                                "speichern, damit das Team sie im Portal sieht. Nur nach einer echten Prüfung.", {
+        "type": "object", "properties": {"id": S, "analyse": {**S, "description": "die Analyse als Text/Markdown"}},
+        "required": ["id", "analyse"]}),
     "radar_uebersicht": (t_overview, "Überblick über die offenen Ausschreibungen: Anzahl nach Kategorie, Bundesland und "
                          "Status, dazu die gültigen Kategorien und Statuswerte für radar_suche.", {
         "type": "object", "properties": {"seit": {**S, "description": "veröffentlicht ab JJJJ-MM-TT, Standard 7 Tage"}}}),

@@ -1,5 +1,13 @@
 # Änderungen
 
+## 0.17.0
+- Ausschreibungs-Radar: **Tiefenprüfung durch Hermes**.
+  - Im Portal „Hermes prüfen lassen“ (für Benutzer mit Schreibrecht): Der eigene Hermes des Benutzers holt die Angaben, lädt die Vergabeunterlagen von der Plattform, liest Leistungsverzeichnis und Baubeschreibung und schreibt eine Kurzanalyse: Projekt, Leistungsumfang (Stahlbau-Tonnage, Fassade, Lose), Termine, Anforderungen (Eignung, EN 1090, Sicherheiten, Vertragsstrafen), Risiken, Empfehlung, Quellen.
+  - Die Analyse sieht das ganze Team im Portal (Markierung „geprüft“ in der Liste), auch im Chat über `radar_details`. Prüft Hermes im Chat selbst, speichert er das Ergebnis mit `radar_analyse_speichern`.
+  - Der Auftrag an Hermes ist in der Radar-Karte änderbar. Höchstens zwei Prüfungen gleichzeitig.
+  - „Vergabeplattformen für Hermes freigeben“: Der Hermes-Proxy darf die Plattformen erreichen, auf die die Ausschreibungen verlinken (genau diese Hosts, keine ganzen Domains). Das Radar pflegt die Liste selbst, der Proxy liest sie ohne Neustart.
+  - Braucht Hermes in Formica mit eigenem Arbeitscontainer je Benutzer.
+
 ## 0.16.0
 - Ausschreibungs-Radar im Chat und für Hermes: neues Werkzeug **„Ausschreibungs-Radar“**.
   - `radar_suche` (Text, Kategorie, Bundesland, Mindest-Score, Status, Frist bis, veröffentlicht ab, Sortierung), `radar_details` (Beschreibung, Bewertung, Unterlagen-Links), `radar_uebersicht` (Anzahlen nach Kategorie, Bundesland, Status) und `radar_status` (Status und Notiz setzen, nur mit Schreibrecht).

@@ -26,6 +26,7 @@ button{cursor:pointer}button.primary{background:var(--acc);border-color:var(--ac
 dl{display:grid;grid-template-columns:150px 1fr;gap:5px 12px;margin:12px 0}dt{color:var(--muted)}dd{margin:0}
 .box{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:10px 0}
 .desc{white-space:pre-wrap;max-height:320px;overflow:auto;font-size:13px}
+.md{font-size:13.5px}.md h4{margin:10px 0 4px;font-size:13.5px}.md p{margin:4px 0}.md ul{margin:4px 0;padding-left:20px}
 .empty{padding:40px;text-align:center}
 a{color:var(--acc)}
 </style>
@@ -98,7 +99,7 @@ function row(r) {
     <div><h3>${esc(r.title)}</h3>
       <div class="muted">${esc(r.buyer)}${r.city ? " · " + esc(r.city) : ""}${r.land ? " · " + esc(r.land) : ""}</div>
       ${r.summary ? `<div style="margin-top:4px">${esc(r.summary)}</div>` : ""}
-      <div class="chips">${r.categories.map((c) => `<span class="chip">${esc(c)}</span>`).join("")}${r.kind !== "Ausschreibung" ? `<span class="chip">${esc(r.kind)}</span>` : ""}${r.state && r.state !== "neu" ? `<span class="chip state">${esc(r.state)}</span>` : ""}</div></div>
+      <div class="chips">${r.categories.map((c) => `<span class="chip">${esc(c)}</span>`).join("")}${r.kind !== "Ausschreibung" ? `<span class="chip">${esc(r.kind)}</span>` : ""}${r.state && r.state !== "neu" ? `<span class="chip state">${esc(r.state)}</span>` : ""}${r.analysis === "fertig" ? '<span class="chip state">geprüft</span>' : r.analysis === "läuft" ? '<span class="chip">wird geprüft</span>' : ""}</div></div>
     <div class="right"><b>${eur(r.value)}</b><br>${r.deadline ? "Frist " + day(r.deadline) : "Frist unbekannt"}<br><span class="muted">veröffentlicht ${day(r.published)}</span></div></div>`;
 }
 async function detail(key) {
@@ -122,9 +123,40 @@ async function detail(key) {
       <textarea id="note" rows="3" style="width:100%;margin-top:6px" placeholder="Notiz, z. B. wer sich kümmert">${esc(d.note || "")}</textarea>
       <button class="primary" onclick="saveState('${esc(d.key)}')">Speichern</button>` : esc(d.state || "neu") + (d.note ? `<p>${esc(d.note)}</p>` : "")}
       ${d.by ? `<div class="muted" style="margin-top:6px">zuletzt von ${esc(d.by)}, ${new Date(d.at).toLocaleString("de-DE")}</div>` : ""}</div>
+    ${analysisBox(d)}
     <div class="box"><b>Beschreibung</b><div class="desc">${esc(d.description || "keine Beschreibung")}</div></div>
     <p class="muted" style="font-size:12px">Quelle: Bekanntmachungsservice (oeffentlichevergabe.de), Datenservice Öffentlicher Einkauf, Open Data. Bewertung durch das Sprachmodell ${esc(d.model || "")}: eine Einschätzung, keine Prüfung.</p>`;
   $("drawer").classList.add("open");
+}
+function md(t) {  // small Markdown: headings, bold, lists, links; everything escaped first
+  const out = []; let list = false;
+  for (const raw of esc(t).split("\n")) {
+    let l = raw.replace(/\*\*(.+?)\*\*/g, "<b>$1</b>").replace(/(https?:\/\/[^\s<)]+)/g, '<a href="$1" target="_blank" rel="noopener">$1</a>');
+    const li = l.match(/^\s*(?:[-*•]|\d+\.)\s+(.*)/);
+    if (li) { if (!list) { out.push("<ul>"); list = true; } out.push(`<li>${li[1]}</li>`); continue; }
+    if (list) { out.push("</ul>"); list = false; }
+    const h = l.match(/^#{1,6}\s+(.*)/);
+    out.push(h ? `<h4>${h[1]}</h4>` : l.trim() ? `<p>${l}</p>` : "");
+  }
+  if (list) out.push("</ul>");
+  return out.join("");
+}
+let POLL = null;
+function analysisBox(d) {
+  const a = d.analysis;
+  clearTimeout(POLL);
+  if (a && a.state === "läuft") POLL = setTimeout(() => { if ($("drawer").classList.contains("open")) detail(d.key); }, 10000);
+  const btn = ST.analysis && ME.edit ? `<button onclick="analyse('${esc(d.key)}')"${a && a.state === "läuft" ? " disabled" : ""}>${a ? "Erneut prüfen" : "Hermes prüfen lassen"}</button>` : "";
+  if (!a && !btn) return "";
+  return `<div class="box"><b>Tiefenprüfung</b> ${btn}
+    ${!a ? '<p class="muted">Hermes lädt die Vergabeunterlagen, liest sie und schreibt eine Kurzanalyse (Umfang, Termine, Anforderungen, Risiken, Empfehlung). Dauert einige Minuten.</p>' :
+      a.state === "läuft" ? `<p class="muted">Hermes prüft gerade (gestartet von ${esc(a.by)}, ${new Date(a.started).toLocaleTimeString("de-DE")}). Diese Ansicht aktualisiert sich.</p>` :
+      a.state === "Fehler" ? `<p class="muted">Fehlgeschlagen: ${esc(a.error)}</p>` :
+      `<div class="muted" style="font-size:12px">von ${esc(a.by)}, ${new Date(a.finished).toLocaleString("de-DE")}</div><div class="md">${md(a.text)}</div>`}</div>`;
+}
+async function analyse(key) {
+  try { await api(`/api/notice/${encodeURIComponent(key)}/analyse`, {}); detail(key); }
+  catch (e) { alert(e.message); }
 }
 function closeDrawer() { $("drawer").classList.remove("open"); }
 async function saveState(key) {

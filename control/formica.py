@@ -533,7 +533,16 @@ RADAR_DEFAULTS = {
     "view_groups": "",       # Open WebUI groups (from Entra) that see the portal; empty = admins only
     "edit_groups": "",       # groups that set status and notes; admins always
     "chat_tool": True,       # tools radar_suche/radar_details/... in the chat and for Hermes
+    "analysis": True,        # in-depth check by the user's Hermes (button in the portal)
+    "analysis_prompt": "",   # empty: the built-in one ({id} = the notice)
+    "platforms": True,       # Hermes' proxy may reach the tender platforms the notices link to
 }
+
+
+def radar_analysis(cfg: dict) -> bool:
+    rd, hm = solution_conf(cfg, "radar"), solution_conf(cfg, "hermes")
+    return bool(rd["enabled"] and rd["settings"].get("analysis", True) and hm["enabled"]
+                and hm["settings"].get("mode", "deploy") == "deploy")
 
 
 RADAR_ACCESS_SQL = """WITH RECURSIVE m(user_id, group_id) AS (
@@ -1547,6 +1556,11 @@ def hermes_services(cfg: dict, active: list) -> dict:
                 "volumes": [str(HOME / "app" / "services" / "egress") + ":/app:ro"],
                 "environment": {"EG_ALLOW": egress_domains(cfg)},
                 "deploy": {"resources": {"limits": {"memory": "256m"}}}}
+            if "radar" in active and radar_analysis(cfg) and solution_conf(cfg, "radar")["settings"].get("platforms", True):
+                # tender platforms the radar's notices link to (the radar keeps the list), for the in-depth check
+                (STACK / "egress").mkdir(parents=True, exist_ok=True)
+                out["hermes-egress"]["volumes"].append("./egress:/allow:ro")
+                out["hermes-egress"]["environment"]["EG_ALLOW_FILE"] = "/allow/radar.txt"
         if "docpreview" in active:
             env["HB_PREVIEW_URL"] = "http://docpreview:3000"
             out["docpreview"] = {
@@ -2084,8 +2098,16 @@ def render_compose(cfg: dict) -> dict:
                 "days_back": rd.get("days_back") or 14,
                 "view_groups": split_groups(rd.get("view_groups") or ""),
                 "edit_groups": split_groups(rd.get("edit_groups") or ""),
-                "llm": {"url": b.get("url") or "", "key": b.get("key") or "", "model": radar_model(cfg)}},
+                "llm": {"url": b.get("url") or "", "key": b.get("key") or "", "model": radar_model(cfg)},
+                "analysis_prompt": rd.get("analysis_prompt") or ""},
                 ensure_ascii=False)}}
+        if radar_analysis(cfg):  # Hermes of the user who asks, through the bridge
+            services["radar"]["environment"].update({"RADAR_BRIDGE": "http://hermes-bridge:8650",
+                                                     "RADAR_BRIDGE_KEY": s["hermes_bridge_key"]})
+        if radar_analysis(cfg) and rd.get("platforms", True) and hermes_restricted(cfg) == "packages":
+            (STACK / "egress").mkdir(parents=True, exist_ok=True)
+            services["radar"]["volumes"].append("./egress:/egress")
+            services["radar"]["environment"]["RADAR_EGRESS"] = "/egress/radar.txt"
     if "m365" in active:
         a = m365_app(cfg)
         services["m365"] = {
@@ -5069,6 +5091,11 @@ class Handler(BaseHTTPRequestHandler):
                         for k in ("profile", "model"):
                             if k in ds:
                                 st[k] = str(ds[k]).strip()[:6000]
+                        for k in ("analysis", "platforms"):
+                            if k in ds:
+                                st[k] = bool(ds[k])
+                        if "analysis_prompt" in ds:
+                            st["analysis_prompt"] = str(ds["analysis_prompt"]).strip()[:8000]
                         if "chat_tool" in ds:
                             st["chat_tool"] = bool(ds["chat_tool"])
                         if "works_only" in ds:
