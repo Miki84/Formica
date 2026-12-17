@@ -1023,6 +1023,7 @@ const ICONS = {
   file: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/>',
   image: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/>',
   brain: '<path d="M9 3a3 3 0 0 0-3 3v.5A3 3 0 0 0 4 9.3a3 3 0 0 0 .7 4.7A3 3 0 0 0 7 18.5 3 3 0 0 0 12 20V5a2 2 0 0 0-3-2zM15 3a3 3 0 0 1 3 3v.5a3 3 0 0 1 2 2.8 3 3 0 0 1-.7 4.7 3 3 0 0 1-2.3 4.5A3 3 0 0 1 12 20"/>',
+  radar: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><path d="M12 12l6-6"/><circle cx="12" cy="12" r="1"/>',
   archive: '<rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V9M10 13h4"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
   spark: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15v-3M11 15V9M15 15v-5M3 8h18"/>',
@@ -1203,6 +1204,28 @@ async function loadSolutions() {
       <p class="hint" style="margin-top:6px">Gibt dem Modell im Chat einen Arbeitsrechner: Dateien anlegen und bearbeiten, Python und Shell ausführen, Ergebnisse direkt im Chat ansehen (Reiter „Dateien“ neben dem Chat). Die Benutzer wählen im Chat unten den Arbeitsrechner aus; das Modell muss Werkzeugaufrufe gut beherrschen. Code Interpreter und Arbeitsrechner lassen sich nicht im selben Chat zugleich nutzen.<br>
       <b>Trennung</b>: ein gemeinsamer Container, jeder Benutzer bekommt darin ein eigenes Linux-Konto mit eigenem Ordner. Das trennt die Arbeit, ist aber <b>keine Sicherheitsgrenze</b> zwischen den Benutzern: Prozesse, Netz und Speicher sind gemeinsam. Deshalb nur für Gruppen freigeben, denen Sie gleichermaßen vertrauen (z. B. IT). Echte Trennung mit einem Container je Benutzer gibt es nur mit „Terminals“ und einer Enterprise-Lizenz von Open WebUI.<br>
       <b>Internet</b>: „nur Paketquellen“ erlaubt pip, npm und GitHub, alles andere ist gesperrt, auch das interne Netz. „Frei“ lässt den Arbeitsrechner auch Server im Firmennetz erreichen. Die Arbeitsordner werden mitgesichert.</p>` : "";
+    const radarRow = (c) => `<div class="opts rd-cat"><input type="text" data-rc="name" style="max-width:160px" placeholder="Kategorie" value="${esc(c.name || "")}">
+        <input type="text" data-rc="cpv" style="min-width:220px" placeholder="CPV-Codes (Anfang genügt), z. B. 45223, 45262400" value="${esc((c.cpv || []).join(", "))}">
+        <input type="text" data-rc="keywords" style="min-width:300px" placeholder="Suchbegriffe, z. B. Stahlbau, Parkhaus" value="${esc((c.keywords || []).join(", "))}">
+        <button class="btn small" onclick="this.parentElement.remove()">Entfernen</button></div>`;
+    RADAR_ROW = radarRow;
+    const radar = x.id === "radar" ? `<div class="small muted" style="margin-top:8px">Kategorien (Leistungen)</div>
+      <div id="rd-cats">${(st.categories || []).map(radarRow).join("")}</div>
+      <div class="opts"><button class="btn small" onclick="document.getElementById('rd-cats').insertAdjacentHTML('beforeend', RADAR_ROW({}))">Kategorie hinzufügen</button></div>
+      <div class="opts"><span class="small muted">Auswahl</span>
+        <span class="small muted">ab</span><input type="number" data-rd="min_value" min="0" step="10000" style="max-width:130px" value="${esc(String(st.min_value ?? 100000))}"><span class="small muted">€ (ohne Wertangabe: bleibt drin)</span>
+        <span class="small muted">alle</span><input type="number" data-rd="interval_hours" min="1" max="168" style="max-width:70px" value="${esc(String(st.interval_hours ?? 6))}"><span class="small muted">Std. abrufen,</span>
+        <input type="number" data-rd="days_back" min="1" max="90" style="max-width:70px" value="${esc(String(st.days_back ?? 14))}"><span class="small muted">Tage zurück beim ersten Abruf</span></div>
+      <div class="opts"><span class="small muted">Bewertung</span>
+        <input type="text" data-rd="model" style="min-width:260px" placeholder="Modell (leer = ${esc(x.radar_model || "Modell von Hermes")})" value="${esc(st.model || "")}"></div>
+      <textarea data-rd="profile" rows="5" style="width:100%" placeholder="Unternehmensprofil für die Bewertung: was Sie bauen, typische Auftragsgrößen, Stärken, was nicht passt (z. B. reine Tiefbau- oder Elektroarbeiten), bevorzugte Regionen">${esc(st.profile || "")}</textarea>
+      <div class="opts"><span class="small muted">Zugriff</span>
+        <input type="text" data-rd="view_groups" style="min-width:260px" placeholder="Gruppen, die lesen (leer = nur Admins)" value="${esc(st.view_groups || "")}">
+        <input type="text" data-rd="edit_groups" style="min-width:260px" placeholder="Gruppen, die Status und Notizen setzen" value="${esc(st.edit_groups || "")}">
+        <button class="btn small" onclick="solRadar()">Speichern</button></div>
+      <p class="hint" style="margin-top:6px">Holt alle Bekanntmachungen des Bekanntmachungsservice (oeffentlichevergabe.de, Datenservice Öffentlicher Einkauf: Bund, Länder und Kommunen, national und EU-weit, offene Daten ohne Anmeldung), behält die, die zu einer Kategorie passen (CPV-Code beginnt mit einem der Codes oder ein Suchbegriff steht in Titel oder Beschreibung), und lässt jede vom Sprachmodell gegen das Unternehmensprofil bewerten (0 bis 100, Zusammenfassung, Begründung). Zuschläge bleiben außen vor.<br>
+      <b>Portal</b>: <a href="${esc(x.url || "")}" target="_blank" rel="noopener">${esc(x.url || "")}</a>, Anmeldung über Open WebUI. Gruppen wie bei Open Terminal (Namen der Open-WebUI-Gruppen, bei Entra-Anmeldung aus Entra übernommen, durch Komma getrennt); Admins sehen und ändern immer alles.<br>
+      Der Server braucht Zugang zu <code>oeffentlichevergabe.de</code> (HTTPS). Die Bewertung ist eine Einschätzung des Modells, keine Prüfung der Unterlagen.</p>` : "";
     const ms = x.m365 || {};
     const m365 = x.id === "m365" ? `<div class="opts"><span class="small muted">Entra-App</span>
         <input type="text" data-ms="tenant" placeholder="Tenant-ID (leer = App der Benutzeranmeldung)" value="${esc(st.tenant || "")}">
@@ -1243,7 +1266,7 @@ async function loadSolutions() {
         ${custom}
         <label class="toggle" title="${x.core ? "Kern von Formica, immer aktiv" : x.enabled ? "Deaktivieren" : "Aktivieren"}"><input type="checkbox" ${x.enabled ? "checked" : ""} ${x.core ? "disabled" : ""} onchange="solToggle('${x.id}', this.checked)"><i></i></label></div>
       ${x.enabled ? `<div class="members">${x.members.map((m) => `<span title="${esc(m.image)}"><span class="dot ${m.state === "running" || (m.state === "exited" && /-(init|model)$/.test(m.name)) ? "ok" : m.state === "aus" ? "" : "bad"}"></span>${esc(m.label)}</span>`).join("")}</div>` : ""}
-      ${routing}${whisper}${files}${images}${hermes}${hindsight}${genui}${m365}${docuware}${terminal}${n8nTools}</div>`;
+      ${routing}${whisper}${files}${images}${hermes}${hindsight}${genui}${m365}${docuware}${terminal}${radar}${n8nTools}</div>`;
   }).join("");
   imVis(); hmVis(); hsVis();
 }
@@ -1332,6 +1355,19 @@ async function solDocuware() {
     else if (k !== "password" || e.value) settings[k] = e.value;
   });
   const r = await api("/api/solution/docuware", { settings });
+  if (!r.ok) return alert(r.error);
+  await apply(false);
+}
+let RADAR_ROW = null;
+async function solRadar() {
+  const settings = {};
+  document.querySelectorAll("[data-rd]").forEach(e => { settings[e.dataset.rd] = e.value; });
+  settings.categories = [...document.querySelectorAll("#rd-cats .rd-cat")].map(row => {
+    const c = {};
+    row.querySelectorAll("[data-rc]").forEach(e => { c[e.dataset.rc] = e.value; });
+    return c;
+  }).filter(c => c.name.trim());
+  const r = await api("/api/solution/radar", { settings });
   if (!r.ok) return alert(r.error);
   await apply(false);
 }

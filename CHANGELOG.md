@@ -1,5 +1,14 @@
 # Änderungen
 
+## 0.15.0
+- Neue Lösung **Ausschreibungs-Radar**: öffentliche Ausschreibungen aus ganz Deutschland, gefiltert und vom Sprachmodell bewertet, in einem eigenen Portal unter `/radar/`.
+  - Quelle: Bekanntmachungsservice (oeffentlichevergabe.de, Datenservice Öffentlicher Einkauf). Er enthält alle deutschen Bekanntmachungen, national und EU-weit, als offene Daten ohne Anmeldung. Abruf je Veröffentlichungstag (OCDS), Fristen, Schätzwerte und Links zu den Vergabeunterlagen ergänzend aus den eForms-Daten.
+  - Kategorien frei editierbar: Name, CPV-Codes (Anfang genügt) und Suchbegriffe (auch in zusammengesetzten Wörtern). Vorbelegt: Stahlbau, Modulbau, Parkhausbau, Hallenbau, Brückenbau, Fassade, Generalunternehmer. Mindestwert einstellbar (vorbelegt 100.000 €); Ausschreibungen ohne Wertangabe bleiben drin. Zuschläge bleiben außen vor.
+  - Bewertung jeder Ausschreibung durch das Modell gegen ein Unternehmensprofil: Score 0 bis 100, Zusammenfassung, Begründung, Planer, Leistungsumfang, Stahlbau-Anteil.
+  - Portal: Filter nach Kategorie, Bundesland, Score, Status und offener Frist, Detailansicht, Status (neu, interessant, in Bearbeitung, angeboten, abgelehnt) mit Notiz und wer ihn gesetzt hat.
+  - Zugriff über die Anmeldung von Open WebUI: Gruppen, die lesen, und Gruppen, die Status setzen (bei Entra-Anmeldung die Gruppen aus Entra). Admins immer.
+  - Daten im Volume `radar_data`, wird mitgesichert.
+
 ## 0.14.8
 - Hermes mit DocuWare/Microsoft 365: Hermes hält pro Dienst eine Verbindung für den ganzen Hermes-Dienst und kennt nur die Werkzeuge vom Zeitpunkt seines Starts. Ein neuer Chat half deshalb nicht, wenn sich jemand erst danach erstmals verbunden hatte.
   - Ruft Hermes nach der Anmeldung den Platzhalter „…_verbinden“ auf, schickt die Bridge jetzt die MCP-Meldung `tools/list_changed`. Hermes lädt die echten Werkzeuge daraufhin sofort nach, ohne Neustart und ohne neuen Chat.

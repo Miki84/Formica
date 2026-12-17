@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ausschreibungs-Radar</title>
+<style>
+:root{--bg:#f6f7f9;--card:#fff;--ink:#1d2430;--muted:#687385;--line:#e3e6eb;--acc:#1f5fbf;--good:#1f8f4e;--mid:#b7791f;--bad:#b3261e}
+@media (prefers-color-scheme:dark){:root{--bg:#14171c;--card:#1c2027;--ink:#e6e9ee;--muted:#98a2b3;--line:#2b313b;--acc:#6aa1ff;--good:#4cc38a;--mid:#e0a84a;--bad:#ef6b61}}
+*{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
+header{display:flex;align-items:center;gap:16px;padding:14px 22px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0;z-index:2}
+header h1{font-size:17px;margin:0}header .muted{font-size:12px}
+.muted{color:var(--muted)}main{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
+.filters{display:flex;flex-wrap:wrap;gap:8px;padding:12px 22px;align-items:center}
+input,select,textarea,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 9px}
+button{cursor:pointer}button.primary{background:var(--acc);border-color:var(--acc);color:#fff}
+.list{padding:0 22px 40px}
+.item{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:8px 0;display:grid;grid-template-columns:54px minmax(0,1fr) auto;gap:12px;cursor:pointer}
+.item:hover{border-color:var(--acc)}.item h3{margin:0 0 3px;font-size:14.5px}
+.score{width:46px;height:46px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;color:#fff}
+.chips{display:flex;flex-wrap:wrap;gap:5px;margin-top:5px}.chip{font-size:11.5px;padding:2px 7px;border-radius:999px;border:1px solid var(--line);color:var(--muted)}
+.chip.state{border-color:var(--acc);color:var(--acc)}
+.right{text-align:right;font-size:12.5px;white-space:nowrap}.right b{font-size:13.5px}
+.drawer{position:fixed;top:0;right:0;width:min(640px,100%);height:100%;background:var(--card);border-left:1px solid var(--line);box-shadow:-8px 0 30px rgba(0,0,0,.15);overflow:auto;padding:20px 24px;transform:translateX(105%);transition:transform .2s;z-index:5}
+.drawer.open{transform:none}.drawer h2{margin:0 0 6px;font-size:17px}
+dl{display:grid;grid-template-columns:150px 1fr;gap:5px 12px;margin:12px 0}dt{color:var(--muted)}dd{margin:0}
+.box{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:10px 0}
+.desc{white-space:pre-wrap;max-height:320px;overflow:auto;font-size:13px}
+.empty{padding:40px;text-align:center}
+a{color:var(--acc)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Ausschreibungs-Radar</h1>
+  <span class="muted" id="stats"></span>
+  <span style="flex:1"></span>
+  <span class="muted" id="me"></span>
+  <button id="fetchbtn" style="display:none" onclick="fetchNow()">Jetzt abrufen</button>
+</header>
+<main>
+  <div class="filters">
+    <input id="q" placeholder="Suche: Titel, Auftraggeber, Ort" style="min-width:240px">
+    <select id="cat"><option value="">alle Kategorien</option></select>
+    <select id="land"><option value="">ganz Deutschland</option></select>
+    <select id="min_score"><option value="">jede Bewertung</option><option value="70">ab 70 (sehr passend)</option><option value="50">ab 50</option><option value="30">ab 30</option></select>
+    <select id="state"><option value="">jeder Status</option></select>
+    <label class="muted"><input type="checkbox" id="open" checked> nur offene Fristen</label>
+    <select id="sort"><option value="score">nach Bewertung</option><option value="">neueste zuerst</option><option value="frist">nach Frist</option><option value="wert">nach Wert</option></select>
+    <span class="muted" id="count"></span>
+  </div>
+  <div class="list" id="list"></div>
+</main>
+<div class="drawer" id="drawer"></div>
+<script>
+const BASE = "__BASE__";
+let ME = {}, ST = {};
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const eur = (v) => v == null ? "Wert unbekannt" : new Intl.NumberFormat("de-DE", {style:"currency", currency:"EUR", maximumFractionDigits:0}).format(v);
+const day = (s) => s ? new Date(s.length <= 10 ? s + "T12:00" : s).toLocaleDateString("de-DE") : "";
+const color = (s) => s == null ? "#8a94a6" : s >= 70 ? "var(--good)" : s >= 40 ? "var(--mid)" : "var(--bad)";
+async function api(path, body) {
+  const r = await fetch(BASE + path, body ? {method:"POST", headers:{"Content-Type":"application/json","X-Radar":"1"}, body:JSON.stringify(body)} : {});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || r.status);
+  return d;
+}
+async function init() {
+  [ME, ST] = await Promise.all([api("/api/me"), api("/api/stats")]);
+  $("me").textContent = ME.name + (ME.edit ? "" : " (nur lesen)");
+  if (ME.admin) $("fetchbtn").style.display = "";
+  for (const c of ST.categories) $("cat").insertAdjacentHTML("beforeend", `<option>${esc(c)}</option>`);
+  for (const l of ST.lands) $("land").insertAdjacentHTML("beforeend", `<option>${esc(l)}</option>`);
+  for (const s of ST.states) $("state").insertAdjacentHTML("beforeend", `<option>${esc(s)}</option>`);
+  showStats();
+  for (const id of ["cat","land","min_score","state","open","sort"]) $(id).onchange = load;
+  let t; $("q").oninput = () => { clearTimeout(t); t = setTimeout(load, 300); };
+  load();
+}
+function showStats() {
+  $("stats").textContent = `${ST.notices} Ausschreibungen, ${ST.rated} bewertet` + (ST.from ? `, Daten ${day(ST.from)} bis ${day(ST.to)}` : "")
+    + (ST.fetching ? " · Abruf läuft" : "") + (ST.rating ? " · Bewertung läuft" : "") + (ST.min_value ? ` · ab ${eur(ST.min_value)}` : "");
+}
+async function load() {
+  const p = new URLSearchParams();
+  for (const id of ["q","cat","land","min_score","state","sort"]) if ($(id).value) p.set(id, $(id).value);
+  if ($("open").checked) p.set("open", "1");
+  const rows = await api("/api/notices?" + p);
+  $("count").textContent = rows.length + (rows.length === 500 ? "+ Treffer" : " Treffer");
+  $("list").innerHTML = rows.length ? rows.map(row).join("") : '<div class="empty muted">Keine Ausschreibungen für diese Auswahl.</div>';
+}
+function row(r) {
+  return `<div class="item" onclick="detail('${esc(r.key)}')">
+    <div class="score" style="background:${color(r.score)}">${r.score ?? "–"}</div>
+    <div><h3>${esc(r.title)}</h3>
+      <div class="muted">${esc(r.buyer)}${r.city ? " · " + esc(r.city) : ""}${r.land ? " · " + esc(r.land) : ""}</div>
+      ${r.summary ? `<div style="margin-top:4px">${esc(r.summary)}</div>` : ""}
+      <div class="chips">${r.categories.map((c) => `<span class="chip">${esc(c)}</span>`).join("")}${r.kind !== "Ausschreibung" ? `<span class="chip">${esc(r.kind)}</span>` : ""}${r.state && r.state !== "neu" ? `<span class="chip state">${esc(r.state)}</span>` : ""}</div></div>
+    <div class="right"><b>${eur(r.value)}</b><br>${r.deadline ? "Frist " + day(r.deadline) : "Frist unbekannt"}<br><span class="muted">veröffentlicht ${day(r.published)}</span></div></div>`;
+}
+async function detail(key) {
+  const d = await api("/api/notice/" + encodeURIComponent(key));
+  const x = d.details || {};
+  const docs = (d.documents || []).map((o) => `<a href="${esc(o.url)}" target="_blank" rel="noopener">${esc(o.title)}</a>`).join(" · ");
+  const states = ST.states.map((s) => `<option${(d.state || "neu") === s ? " selected" : ""}>${esc(s)}</option>`).join("");
+  $("drawer").innerHTML = `<button style="float:right" onclick="closeDrawer()">Schließen</button>
+    <h2>${esc(d.title)}</h2><div class="muted">${esc(d.kind)} · veröffentlicht ${day(d.published)}</div>
+    <div class="box"><b style="color:${color(d.score)}">Bewertung ${d.score ?? "noch offen"}</b>${d.category ? " · " + esc(d.category) : ""}
+      ${d.summary ? `<p>${esc(d.summary)}</p>` : ""}${d.reason ? `<p class="muted">${esc(d.reason)}</p>` : ""}
+      ${d.error ? `<p class="muted">Bewertung fehlgeschlagen: ${esc(d.error)}</p>` : ""}
+      ${ME.edit ? `<button onclick="rerate('${esc(d.key)}')">Neu bewerten</button>` : ""}</div>
+    <dl><dt>Auftraggeber</dt><dd>${esc(d.buyer)}</dd><dt>Ort</dt><dd>${esc([d.city, d.land].filter(Boolean).join(", ") || x.ort)}</dd>
+      <dt>Geschätzter Wert</dt><dd>${eur(d.value)}</dd><dt>Frist</dt><dd>${d.deadline ? day(d.deadline) + (d.deadline.length > 10 ? " " + d.deadline.slice(11, 16) + " Uhr" : "") : "unbekannt"}</dd>
+      ${x.planer ? `<dt>Planer</dt><dd>${esc(x.planer)}</dd>` : ""}${x.leistungsumfang ? `<dt>Leistungsumfang</dt><dd>${esc(x.leistungsumfang)}</dd>` : ""}
+      ${x.termine ? `<dt>Termine</dt><dd>${esc(x.termine)}</dd>` : ""}${x.stahlbau_anteil ? `<dt>Stahlbau-Anteil</dt><dd>${esc(x.stahlbau_anteil)}</dd>` : ""}
+      <dt>Verfahren</dt><dd>${esc(d.procedure)}</dd><dt>CPV</dt><dd>${esc((d.cpvs || []).join(", "))}</dd>
+      <dt>Quelle</dt><dd>${d.url ? `<a href="${esc(d.url)}" target="_blank" rel="noopener">Bekanntmachung öffnen</a>` : ""}${docs ? " · " + docs : ""}</dd></dl>
+    <div class="box"><b>Status</b><br>${ME.edit ? `<select id="st">${states}</select>
+      <textarea id="note" rows="3" style="width:100%;margin-top:6px" placeholder="Notiz, z. B. wer sich kümmert">${esc(d.note || "")}</textarea>
+      <button class="primary" onclick="saveState('${esc(d.key)}')">Speichern</button>` : esc(d.state || "neu") + (d.note ? `<p>${esc(d.note)}</p>` : "")}
+      ${d.by ? `<div class="muted" style="margin-top:6px">zuletzt von ${esc(d.by)}, ${new Date(d.at).toLocaleString("de-DE")}</div>` : ""}</div>
+    <div class="box"><b>Beschreibung</b><div class="desc">${esc(d.description || "keine Beschreibung")}</div></div>
+    <p class="muted" style="font-size:12px">Quelle: Bekanntmachungsservice (oeffentlichevergabe.de), Datenservice Öffentlicher Einkauf, Open Data. Bewertung durch das Sprachmodell ${esc(d.model || "")}: eine Einschätzung, keine Prüfung.</p>`;
+  $("drawer").classList.add("open");
+}
+function closeDrawer() { $("drawer").classList.remove("open"); }
+async function saveState(key) {
+  try { await api(`/api/notice/${encodeURIComponent(key)}/state`, {state: $("st").value, note: $("note").value}); closeDrawer(); load(); }
+  catch (e) { alert(e.message); }
+}
+async function rerate(key) { await api(`/api/notice/${encodeURIComponent(key)}/rerate`, {}); detail(key); }
+async function fetchNow() { await api("/api/fetch", {}); ST = await api("/api/stats"); showStats(); }
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
+setInterval(async () => { ST = await api("/api/stats"); showStats(); }, 30000);
+init().catch((e) => { $("list").innerHTML = `<div class="empty">Fehler: ${esc(e.message)}</div>`; });
+</script>
+</body>
+</html>

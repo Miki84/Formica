@@ -1,0 +1,633 @@
+"""Formica Ausschreibungs-Radar: public tenders from the German Bekanntmachungsservice (Datenservice
+Öffentlicher Einkauf, oeffentlichevergabe.de, open data CC0), filtered by categories (CPV codes, keywords)
+and value, rated by the language model against the company's profile, shown in a portal for the groups
+Formica names. Standard library only.
+
+Data: one export per publication day (OCDS JSON, and eForms XML for deadlines and values the OCDS lacks).
+Notices are kept per procedure (newest version wins). Award notices are not kept.
+"""
+import io
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import xml.etree.ElementTree as ET
+import zipfile
+from datetime import date, datetime, timedelta
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+ENV = os.environ.get
+VERSION = "1.0"
+DATA = Path(ENV("RADAR_DATA") or "/data")
+DB = DATA / "radar.db"
+PORT = int(ENV("RADAR_PORT") or 8000)
+BASE = (ENV("RADAR_BASE") or "/radar").rstrip("/")
+OWUI = (ENV("RADAR_OWUI") or "http://open-webui:8080").rstrip("/")
+EXPORT = ENV("RADAR_EXPORT_URL") or "https://oeffentlichevergabe.de/api/notice-exports?pubDay={day}&format={fmt}"
+NOTICE_URL = "https://oeffentlichevergabe.de/ui/de/search/details?noticeId={nid}"
+UA = f"Formica-Ausschreibungsradar/{VERSION} (+open data client)"
+CFG = json.loads(ENV("RADAR_CONFIG") or "{}")
+CATEGORIES = CFG.get("categories") or []
+MIN_VALUE = float(CFG.get("min_value") or 0)
+PROFILE = CFG.get("profile") or ""
+LLM = CFG.get("llm") or {}
+INTERVAL = float(CFG.get("interval_hours") or 6) * 3600
+DAYS_BACK = int(CFG.get("days_back") or 14)
+VIEW = [g.lower() for g in CFG.get("view_groups") or []]
+EDIT = [g.lower() for g in CFG.get("edit_groups") or []]
+STATES = ("neu", "interessant", "in Bearbeitung", "angeboten", "abgelehnt")
+LOCK = threading.Lock()
+_wake = threading.Event()
+_status = {"fetching": False, "last_fetch": "", "last_error": "", "rating": False}
+NUTS_LAND = {"DE1": "Baden-Württemberg", "DE2": "Bayern", "DE3": "Berlin", "DE4": "Brandenburg", "DE5": "Bremen",
+             "DE6": "Hamburg", "DE7": "Hessen", "DE8": "Mecklenburg-Vorpommern", "DE9": "Niedersachsen",
+             "DEA": "Nordrhein-Westfalen", "DEB": "Rheinland-Pfalz", "DEC": "Saarland", "DED": "Sachsen",
+             "DEE": "Sachsen-Anhalt", "DEF": "Schleswig-Holstein", "DEG": "Thüringen"}
+
+
+def log(msg: str) -> None:
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), msg, flush=True)
+
+
+# ---------------------------------------------------------------------------
+# database
+# ---------------------------------------------------------------------------
+
+def db() -> sqlite3.Connection:
+    c = sqlite3.connect(DB, timeout=30)
+    c.row_factory = sqlite3.Row
+    return c
+
+
+def init_db() -> None:
+    DATA.mkdir(parents=True, exist_ok=True)
+    with db() as c:
+        c.executescript("""
+        CREATE TABLE IF NOT EXISTS notices (
+            key TEXT PRIMARY KEY, notice_id TEXT, kind TEXT, title TEXT, description TEXT, buyer TEXT,
+            city TEXT, nuts TEXT, land TEXT, cpvs TEXT, value REAL, currency TEXT, deadline TEXT,
+            published TEXT, procedure TEXT, url TEXT, documents TEXT, categories TEXT, first_seen TEXT,
+            updated TEXT, rate_hash TEXT);
+        CREATE TABLE IF NOT EXISTS ratings (
+            key TEXT PRIMARY KEY, score INTEGER, category TEXT, summary TEXT, reason TEXT, details TEXT,
+            model TEXT, rated TEXT, error TEXT, rate_hash TEXT);
+        CREATE TABLE IF NOT EXISTS states (
+            key TEXT PRIMARY KEY, state TEXT, note TEXT, by TEXT, at TEXT);
+        CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, fetched TEXT, total INTEGER, kept INTEGER);
+        CREATE INDEX IF NOT EXISTS i_pub ON notices(published);
+        """)
+
+
+# ---------------------------------------------------------------------------
+# reading the exports
+# ---------------------------------------------------------------------------
+
+def fetch(url: str, timeout: int = 120) -> bytes | None:
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        if e.code in (204, 404):
+            return None
+        raise
+
+
+def first(d, *path, default=None):
+    cur = d
+    for p in path:
+        if isinstance(cur, dict):
+            cur = cur.get(p)
+        elif isinstance(cur, list) and isinstance(p, int):
+            cur = cur[p] if len(cur) > p else None
+        else:
+            return default
+        if cur is None:
+            return default
+    return cur
+
+
+UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
+
+
+def parse_release(rel: dict) -> dict | None:
+    """One OCDS release -> our record (None for awards and other notices that are not calls)."""
+    tags = rel.get("tag") or []
+    if tags and not any(t in ("tender", "tenderUpdate", "planning", "planningUpdate") for t in tags):
+        return None
+    tender = rel.get("tender") or {}
+    cpvs = []
+    for c in [first(tender, "classification", "id")] + [
+            x for it in tender.get("items") or [] for x in
+            [first(it, "classification", "id")] + [a.get("id") for a in it.get("additionalClassifications") or []]]:
+        if c and str(c)[:8] not in cpvs:
+            cpvs.append(str(c)[:8])
+    buyer, city, nuts = first(rel, "buyer", "name") or "", "", ""
+    for p in rel.get("parties") or []:
+        if "buyer" in (p.get("roles") or []):
+            buyer = buyer or p.get("name") or ""
+            adr = p.get("address") or {}
+            city = adr.get("locality") or city
+            nuts = adr.get("region") or adr.get("nutsCode") or nuts
+    for it in tender.get("items") or []:
+        for adr in [it.get("deliveryAddress") or {}] + list(it.get("deliveryAddresses") or []):
+            city = city or adr.get("locality") or ""
+            nuts = adr.get("region") or adr.get("nutsCode") or nuts
+        for loc in it.get("deliveryLocations") or []:
+            nuts = first(loc, "address", "region") or nuts
+    value = first(tender, "value", "amount")
+    currency = first(tender, "value", "currency") or "EUR"
+    if value is None:
+        lots = [first(lot, "value", "amount") for lot in tender.get("lots") or []]
+        lots = [v for v in lots if isinstance(v, (int, float))]
+        value = sum(lots) if lots else None
+    nid = ""
+    docs = []
+    for d in tender.get("documents") or []:
+        u = d.get("url") or ""
+        m = re.search(r"noticeId=(" + UUID.pattern + ")", u)
+        if m and not nid:
+            nid = m.group(1)
+        if u and "oeffentlichevergabe.de" not in u:
+            docs.append({"title": d.get("title") or d.get("documentType") or "Unterlagen", "url": u})
+    proc_url = first(tender, "submissionMethodDetails") or ""
+    if isinstance(proc_url, str) and proc_url.startswith("http") and not any(x["url"] == proc_url for x in docs):
+        docs.append({"title": "Vergabeplattform", "url": proc_url})
+    if not nid:
+        m = UUID.search(str(rel.get("id") or ""))
+        nid = m.group(0) if m else ""
+    key = rel.get("ocid") or nid or rel.get("id")
+    if not key:
+        return None
+    return {
+        "key": str(key), "notice_id": nid, "kind": "Vorinformation" if any("planning" in t for t in tags) else "Ausschreibung",
+        "title": (tender.get("title") or rel.get("title") or "Ohne Titel").strip()[:500],
+        "description": (tender.get("description") or rel.get("description") or "").strip()[:20000],
+        "buyer": buyer.strip()[:300], "city": (city or "").strip()[:120], "nuts": (nuts or "").strip()[:10],
+        "land": NUTS_LAND.get((nuts or "")[:3].upper(), ""), "cpvs": cpvs,
+        "value": float(value) if isinstance(value, (int, float)) else None, "currency": currency,
+        "deadline": (first(tender, "tenderPeriod", "endDate") or "")[:19],
+        "published": (rel.get("date") or "")[:19],
+        "procedure": (tender.get("procurementMethodDetails") or tender.get("procurementMethod") or "")[:200],
+        "url": NOTICE_URL.format(nid=nid) if nid else "", "documents": docs[:10],
+    }
+
+
+def local(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def parse_eforms(xml: bytes) -> dict:
+    """What OCDS often lacks, from one eForms notice: {ids, deadline, value, docs_url}."""
+    try:
+        root = ET.fromstring(xml)
+    except ET.ParseError:
+        return {}
+    out = {"ids": set(), "deadline": "", "value": None, "docs": ""}
+    for el in root.iter():
+        name = local(el.tag)
+        text = (el.text or "").strip()
+        if name in ("ID", "ContractFolderID") and UUID.fullmatch(text):
+            out["ids"].add(text.lower())
+        elif name == "TenderSubmissionDeadlinePeriod":
+            d = next(((x.text or "").strip() for x in el if local(x.tag) == "EndDate"), "")
+            t = next(((x.text or "").strip() for x in el if local(x.tag) == "EndTime"), "")
+            if d and (not out["deadline"] or d[:10] < out["deadline"][:10]):
+                out["deadline"] = d[:10] + ("T" + t[:8] if t else "")
+        elif name == "EstimatedOverallContractAmount" and text:
+            try:
+                out["value"] = max(out["value"] or 0, float(text))
+            except ValueError:
+                pass
+        elif name == "URI" and text.startswith("http") and not out["docs"] and "oeffentlichevergabe.de" not in text:
+            out["docs"] = text
+    return out
+
+
+def matches(rec: dict) -> list[str]:
+    """Categories a notice falls into: a CPV code starting with one of the category's codes, or a keyword
+    anywhere in title or description (also inside compound words: "Parkhaus" finds "Stahlparkhaus")."""
+    text = (rec["title"] + " " + rec["description"]).lower()
+    out = []
+    for cat in CATEGORIES:
+        cpv = [str(c).strip() for c in cat.get("cpv") or [] if str(c).strip()]
+        kw = [str(k).strip().lower() for k in cat.get("keywords") or [] if str(k).strip()]
+        if any(c.startswith(p) for c in rec["cpvs"] for p in cpv) or any(k in text for k in kw):
+            out.append(cat.get("name") or "?")
+    return out
+
+
+def load_day(day: date) -> tuple[int, int]:
+    """Reads one publication day; returns (notices in the export, kept)."""
+    raw = fetch(EXPORT.format(day=day.isoformat(), fmt="ocds.zip"))
+    if not raw:
+        return 0, 0
+    releases = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+            for name in zf.namelist():
+                if name.lower().endswith(".json"):
+                    try:
+                        pkg = json.loads(zf.read(name))
+                    except ValueError:
+                        continue
+                    releases += pkg.get("releases") or ([pkg] if "tender" in pkg else [])
+    except zipfile.BadZipFile:
+        pkg = json.loads(raw)
+        releases = pkg.get("releases") or []
+    kept = []
+    for rel in releases:
+        rec = parse_release(rel)
+        if not rec:
+            continue
+        cats = matches(rec)
+        if not cats:
+            continue
+        rec["categories"] = cats
+        kept.append(rec)
+    if kept and any(not r["deadline"] or r["value"] is None for r in kept):
+        enrich(day, kept)
+    kept = [r for r in kept if r["value"] is None or r["value"] >= MIN_VALUE]
+    now = datetime.now().isoformat(timespec="seconds")
+    with LOCK, db() as c:
+        for r in kept:
+            old = c.execute("SELECT published, first_seen FROM notices WHERE key=?", (r["key"],)).fetchone()
+            if old and (old["published"] or "") > r["published"]:
+                continue  # an older version of a notice we already have newer
+            h = str(hash((r["title"], r["description"][:4000], r["value"], r["deadline"])))
+            c.execute("""INSERT OR REPLACE INTO notices (key, notice_id, kind, title, description, buyer, city, nuts,
+                land, cpvs, value, currency, deadline, published, procedure, url, documents, categories, first_seen,
+                updated, rate_hash) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                r["key"], r["notice_id"], r["kind"], r["title"], r["description"], r["buyer"], r["city"], r["nuts"],
+                r["land"], json.dumps(r["cpvs"]), r["value"], r["currency"], r["deadline"], r["published"],
+                r["procedure"], r["url"], json.dumps(r["documents"], ensure_ascii=False),
+                json.dumps(r["categories"], ensure_ascii=False), old["first_seen"] if old else now, now, h))
+        c.execute("INSERT OR REPLACE INTO days VALUES (?,?,?,?)", (day.isoformat(), now, len(releases), len(kept)))
+    return len(releases), len(kept)
+
+
+def enrich(day: date, recs: list[dict]) -> None:
+    """Deadline, estimated value and document link from the day's eForms export."""
+    try:
+        raw = fetch(EXPORT.format(day=day.isoformat(), fmt="eforms.zip"), timeout=180)
+    except (OSError, urllib.error.URLError) as e:
+        log(f"{day}: eForms nicht abrufbar ({e})")
+        return
+    if not raw:
+        return
+    want = {}
+    for r in recs:
+        for i in UUID.findall(r["key"] + " " + r["notice_id"]):
+            want[i.lower()] = r
+    try:
+        zf = zipfile.ZipFile(io.BytesIO(raw))
+    except zipfile.BadZipFile:
+        return
+    for name in zf.namelist():
+        if not name.lower().endswith(".xml"):
+            continue
+        info = parse_eforms(zf.read(name))
+        hit = next((want[i] for i in info.get("ids", ()) if i in want), None)
+        if not hit:
+            continue
+        if not hit["deadline"] and info["deadline"]:
+            hit["deadline"] = info["deadline"]
+        if hit["value"] is None and info["value"]:
+            hit["value"] = info["value"]
+        if info["docs"] and not any(d["url"] == info["docs"] for d in hit["documents"]):
+            hit["documents"].append({"title": "Vergabeunterlagen", "url": info["docs"]})
+
+
+def fetch_loop() -> None:
+    while True:
+        _status["fetching"] = True
+        try:
+            with db() as c:
+                done = {r["day"] for r in c.execute("SELECT day FROM days")}
+            today = date.today()
+            for n in range(DAYS_BACK, -1, -1):
+                day = today - timedelta(days=n)
+                # the last two days again: the export of a day can still grow
+                if day.isoformat() in done and n > 1:
+                    continue
+                try:
+                    total, kept = load_day(day)
+                    if total:
+                        log(f"{day}: {total} Bekanntmachungen, {kept} passend")
+                except (OSError, urllib.error.URLError, ValueError) as e:
+                    _status["last_error"] = f"{day}: {e}"
+                    log(f"{day}: Abruf fehlgeschlagen ({e})")
+            _status["last_fetch"] = datetime.now().isoformat(timespec="seconds")
+        finally:
+            _status["fetching"] = False
+        _wake.set()  # the rating starts right away
+        _fetch_now.wait(INTERVAL)
+        _fetch_now.clear()
+
+
+_fetch_now = threading.Event()
+
+
+# ---------------------------------------------------------------------------
+# rating by the language model
+# ---------------------------------------------------------------------------
+
+PROMPT = """Du bewertest öffentliche Ausschreibungen für ein Unternehmen. Unternehmensprofil:
+{profile}
+
+Kategorien, nach denen das Unternehmen sucht: {cats}
+
+Bewerte die folgende Bekanntmachung und antworte NUR mit einem JSON-Objekt:
+{{"score": 0-100 (wie gut passt sie zum Unternehmen: Leistung, Größe, Machbarkeit),
+  "kategorie": "passendste Kategorie aus der Liste oder 'keine'",
+  "zusammenfassung": "2-3 Sätze: was wird wo gebaut/beschafft, Umfang",
+  "begruendung": "1-2 Sätze, warum der Score",
+  "auftraggeber": "", "planer": "Planungs-/Architekturbüro, falls genannt, sonst ''",
+  "leistungsumfang": "Gewerke/Lose kurz", "ort": "", "termine": "Ausführungszeitraum, falls genannt",
+  "stahlbau_anteil": "hoch/mittel/gering/unklar"}}
+Erfinde nichts: was nicht in der Bekanntmachung steht, bleibt leer.
+
+Bekanntmachung:
+Titel: {title}
+Auftraggeber: {buyer} ({city})
+CPV: {cpvs}
+Geschätzter Wert: {value}
+Frist: {deadline}
+Art: {kind}, Verfahren: {procedure}
+Beschreibung:
+{description}"""
+
+
+def llm(prompt: str) -> str:
+    body = json.dumps({"model": LLM.get("model"), "temperature": 0.1, "max_tokens": 2500,
+                       "messages": [{"role": "user", "content": prompt}]}).encode()
+    req = urllib.request.Request(LLM["url"].rstrip("/") + "/chat/completions", data=body, headers={
+        "Content-Type": "application/json", **({"Authorization": f"Bearer {LLM['key']}"} if LLM.get("key") else {})})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        return json.loads(r.read())["choices"][0]["message"]["content"] or ""
+
+
+def parse_json(text: str) -> dict:
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S)
+    m = re.search(r"\{.*\}", text, re.S)
+    if not m:
+        raise ValueError("keine JSON-Antwort")
+    return json.loads(m.group(0))
+
+
+def rate_loop() -> None:
+    while True:
+        _wake.wait(300)
+        _wake.clear()
+        if not LLM.get("url") or not LLM.get("model"):
+            continue
+        while True:
+            with db() as c:
+                row = c.execute("""SELECT n.* FROM notices n LEFT JOIN ratings r ON r.key = n.key
+                    WHERE (r.key IS NULL OR r.rate_hash IS NOT n.rate_hash) AND
+                          (r.error IS NULL OR r.rated < ?) ORDER BY n.published DESC LIMIT 1""",
+                                ((datetime.now() - timedelta(hours=1)).isoformat(timespec="seconds"),)).fetchone()
+            if not row:
+                break
+            _status["rating"] = True
+            cats = ", ".join(c.get("name", "") for c in CATEGORIES)
+            prompt = PROMPT.format(profile=PROFILE or "(kein Profil hinterlegt)", cats=cats, title=row["title"],
+                                   buyer=row["buyer"], city=row["city"], cpvs=", ".join(json.loads(row["cpvs"] or "[]")),
+                                   value=f"{row['value']:,.0f} {row['currency']}".replace(",", ".") if row["value"] else "unbekannt",
+                                   deadline=row["deadline"] or "unbekannt", kind=row["kind"], procedure=row["procedure"],
+                                   description=(row["description"] or "")[:7000])
+            now = datetime.now().isoformat(timespec="seconds")
+            try:
+                res = parse_json(llm(prompt))
+                score = max(0, min(100, int(float(res.get("score") or 0))))
+                details = {k: str(res.get(k) or "")[:500] for k in
+                           ("auftraggeber", "planer", "leistungsumfang", "ort", "termine", "stahlbau_anteil")}
+                vals = (row["key"], score, str(res.get("kategorie") or "")[:80], str(res.get("zusammenfassung") or "")[:1500],
+                        str(res.get("begruendung") or "")[:800], json.dumps(details, ensure_ascii=False), LLM["model"], now,
+                        None, row["rate_hash"])
+            except Exception as e:  # noqa: BLE001 - try again in an hour
+                log(f"Bewertung von {row['key']} fehlgeschlagen: {e}")
+                vals = (row["key"], None, "", "", "", "{}", LLM["model"], now, str(e)[:300], None)
+            with LOCK, db() as c:
+                c.execute("INSERT OR REPLACE INTO ratings VALUES (?,?,?,?,?,?,?,?,?,?)", vals)
+        _status["rating"] = False
+
+
+# ---------------------------------------------------------------------------
+# access: the Open WebUI session of the browser, groups from Open WebUI (synced from Entra)
+# ---------------------------------------------------------------------------
+
+_users: dict = {}
+
+
+def owui(path: str, token: str):
+    req = urllib.request.Request(OWUI + path, headers={"Authorization": f"Bearer {token}", "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return json.loads(r.read())
+    except (OSError, ValueError, urllib.error.HTTPError):
+        return None
+
+
+def user_of(handler) -> dict | None:
+    jar = {}
+    for part in (handler.headers.get("Cookie") or "").split(";"):
+        k, _, v = part.strip().partition("=")
+        if k:
+            jar[k] = v
+    tok = jar.get("token") or ""
+    if not tok:
+        return None
+    hit = _users.get(tok)
+    if hit and hit["t"] > time.time() - 60:
+        return hit["u"]
+    me = owui("/api/v1/auths/", tok)
+    if not me or not me.get("id"):
+        return None
+    groups = owui("/api/v1/groups/", tok) or []
+    names = {str(g.get(k) or "").lower() for g in groups if isinstance(g, dict) for k in ("id", "name")} - {""}
+    admin = me.get("role") == "admin"
+    # empty group lists: admins only
+    u = {"id": me["id"], "name": me.get("name") or me.get("email") or "", "email": me.get("email") or "",
+         "admin": admin, "view": admin or bool(names & set(VIEW)), "edit": admin or bool(names & set(EDIT))}
+    u["view"] = u["view"] or u["edit"]
+    _users[tok] = {"t": time.time(), "u": u}
+    return u
+
+
+# ---------------------------------------------------------------------------
+# web
+# ---------------------------------------------------------------------------
+
+def notice_rows(q: dict) -> list[dict]:
+    where, args = ["1=1"], []
+    if q.get("q"):
+        where.append("(n.title LIKE ? OR n.description LIKE ? OR n.buyer LIKE ? OR n.city LIKE ?)")
+        args += [f"%{q['q']}%"] * 4
+    if q.get("cat"):
+        where.append("n.categories LIKE ?")
+        args.append(f'%"{q["cat"]}"%')
+    if q.get("land"):
+        where.append("n.land = ?")
+        args.append(q["land"])
+    if q.get("min_score"):
+        where.append("COALESCE(r.score, -1) >= ?")
+        args.append(int(q["min_score"]))
+    if q.get("open") == "1":
+        where.append("(n.deadline = '' OR n.deadline >= ?)")
+        args.append(date.today().isoformat())
+    if q.get("state"):
+        if q["state"] == "neu":
+            where.append("(s.state IS NULL OR s.state = 'neu')")
+        else:
+            where.append("s.state = ?")
+            args.append(q["state"])
+    order = {"score": "COALESCE(r.score,-1) DESC, n.published DESC", "frist": "CASE WHEN n.deadline='' THEN 1 ELSE 0 END, n.deadline",
+             "wert": "COALESCE(n.value,-1) DESC"}.get(q.get("sort", ""), "n.published DESC")
+    with db() as c:
+        rows = c.execute(f"""SELECT n.key, n.kind, n.title, n.buyer, n.city, n.land, n.value, n.currency, n.deadline,
+            n.published, n.url, n.categories, r.score, r.summary, r.category, s.state, s.by, s.at
+            FROM notices n LEFT JOIN ratings r ON r.key=n.key LEFT JOIN states s ON s.key=n.key
+            WHERE {' AND '.join(where)} ORDER BY {order} LIMIT 500""", args).fetchall()
+    return [dict(r) | {"categories": json.loads(r["categories"] or "[]")} for r in rows]
+
+
+def notice_detail(key: str) -> dict | None:
+    with db() as c:
+        r = c.execute("""SELECT n.*, r.score, r.category, r.summary, r.reason, r.details, r.model, r.rated, r.error,
+            s.state, s.note, s.by, s.at FROM notices n LEFT JOIN ratings r ON r.key=n.key
+            LEFT JOIN states s ON s.key=n.key WHERE n.key=?""", (key,)).fetchone()
+    if not r:
+        return None
+    d = dict(r)
+    for k in ("cpvs", "documents", "categories", "details"):
+        d[k] = json.loads(d.get(k) or ("{}" if k == "details" else "[]"))
+    return d
+
+
+def stats() -> dict:
+    with db() as c:
+        n = c.execute("SELECT COUNT(*) FROM notices").fetchone()[0]
+        rated = c.execute("SELECT COUNT(*) FROM ratings WHERE score IS NOT NULL").fetchone()[0]
+        days = c.execute("SELECT MIN(day), MAX(day) FROM days").fetchone()
+    return {"notices": n, "rated": rated, "from": days[0], "to": days[1], **_status,
+            "categories": [c.get("name") for c in CATEGORIES], "states": STATES, "min_value": MIN_VALUE,
+            "lands": sorted(set(NUTS_LAND.values())), "model": LLM.get("model") or ""}
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = "FormicaRadar"
+
+    def log_message(self, *a):
+        pass
+
+    def send(self, code: int, body, ctype: str = "application/json") -> None:
+        data = body if isinstance(body, bytes) else (json.dumps(body, ensure_ascii=False).encode()
+                                                     if not isinstance(body, str) else body.encode())
+        self.send_response(code)
+        self.send_header("Content-Type", ctype + ("; charset=utf-8" if "json" in ctype or "html" in ctype else ""))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Frame-Options", "SAMEORIGIN")
+        self.end_headers()
+        self.wfile.write(data)
+
+    def route(self) -> tuple[str, dict]:
+        u = urllib.parse.urlsplit(self.path)
+        path = u.path
+        if path.startswith(BASE):
+            path = path[len(BASE):] or "/"
+        return path, dict(urllib.parse.parse_qsl(u.query))
+
+    def do_GET(self):
+        path, q = self.route()
+        if path == "/health":
+            return self.send(200, {"ok": True})
+        user = user_of(self)
+        if path in ("/", "/index.html"):
+            if not user:
+                return self.send(401, PAGE_LOGIN, "text/html")
+            if not user["view"]:
+                return self.send(403, PAGE_DENIED, "text/html")
+            return self.send(200, PAGE.replace("__BASE__", BASE), "text/html")
+        if not user or not user["view"]:
+            return self.send(401 if not user else 403, {"error": "kein Zugriff"})
+        if path == "/api/me":
+            return self.send(200, user)
+        if path == "/api/stats":
+            return self.send(200, stats())
+        if path == "/api/notices":
+            return self.send(200, notice_rows(q))
+        if path.startswith("/api/notice/"):
+            d = notice_detail(urllib.parse.unquote(path[len("/api/notice/"):]))
+            return self.send(200 if d else 404, d or {"error": "nicht gefunden"})
+        self.send(404, {"error": "nicht gefunden"})
+
+    def do_POST(self):
+        path, _ = self.route()
+        n = int(self.headers.get("Content-Length") or 0)
+        raw = self.rfile.read(n) if n else b""
+        user = user_of(self)
+        if not user or not user["view"]:
+            return self.send(401, {"error": "kein Zugriff"})
+        # only the portal itself may change things (the session cookie alone is not enough)
+        if self.headers.get("X-Radar") != "1":
+            return self.send(403, {"error": "ungültige Anfrage"})
+        try:
+            data = json.loads(raw or b"{}")
+        except ValueError:
+            return self.send(400, {"error": "ungültige Daten"})
+        if path.startswith("/api/notice/") and path.endswith("/state"):
+            if not user["edit"]:
+                return self.send(403, {"error": "nur lesen"})
+            key = urllib.parse.unquote(path[len("/api/notice/"):-len("/state")])
+            state = data.get("state")
+            if state not in STATES:
+                return self.send(400, {"error": "ungültiger Status"})
+            with LOCK, db() as c:
+                c.execute("INSERT OR REPLACE INTO states VALUES (?,?,?,?,?)",
+                          (key, state, str(data.get("note") or "")[:2000], user["name"],
+                           datetime.now().isoformat(timespec="seconds")))
+            return self.send(200, {"ok": True})
+        if path == "/api/fetch":
+            if not user["admin"]:
+                return self.send(403, {"error": "nur Admins"})
+            _fetch_now.set()
+            return self.send(200, {"ok": True})
+        if path.startswith("/api/notice/") and path.endswith("/rerate"):
+            if not user["edit"]:
+                return self.send(403, {"error": "nur lesen"})
+            key = urllib.parse.unquote(path[len("/api/notice/"):-len("/rerate")])
+            with LOCK, db() as c:
+                c.execute("DELETE FROM ratings WHERE key=?", (key,))
+            _wake.set()
+            return self.send(200, {"ok": True})
+        self.send(404, {"error": "nicht gefunden"})
+
+
+PAGE_LOGIN = """<!doctype html><html lang=de><meta charset=utf-8><title>Ausschreibungs-Radar</title>
+<body style="font-family:system-ui;max-width:520px;margin:15vh auto;padding:0 20px"><h2>Ausschreibungs-Radar</h2>
+<p>Bitte zuerst im Chat anmelden und diese Seite dann neu laden.</p><p><a href="/">Zur Anmeldung</a></p></body></html>"""
+PAGE_DENIED = """<!doctype html><html lang=de><meta charset=utf-8><title>Ausschreibungs-Radar</title>
+<body style="font-family:system-ui;max-width:520px;margin:15vh auto;padding:0 20px"><h2>Kein Zugriff</h2>
+<p>Ihr Konto gehört zu keiner Gruppe, die das Ausschreibungs-Radar sehen darf. Bitte wenden Sie sich an die IT.</p></body></html>"""
+PAGE = (Path(__file__).with_name("portal.html")).read_text(encoding="utf-8") if Path(__file__).with_name("portal.html").exists() else "<p>portal.html fehlt</p>"
+
+
+def main() -> None:
+    init_db()
+    log(f"Ausschreibungs-Radar {VERSION} auf Port {PORT}, {len(CATEGORIES)} Kategorien, ab {MIN_VALUE:,.0f} €, "
+        f"Modell {LLM.get('model') or '(keins)'}")
+    threading.Thread(target=fetch_loop, daemon=True).start()
+    threading.Thread(target=rate_loop, daemon=True).start()
+    ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
+
+
+if __name__ == "__main__":
+    main()

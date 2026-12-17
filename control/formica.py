@@ -127,6 +127,7 @@ IMAGES = {
     "m365read": "python:3.12-slim",
     "m365guard": "python:3.12-slim",  # app/services/m365guard/guard.py: checks mail-writing calls  # app/services/m365read/server.py: files and attachments as text
     "hermes-egress": "python:3.12-slim",  # app/services/egress/proxy.py: Hermes' allow-list proxy
+    "radar": "python:3.12-slim",  # runs app/services/radar/radar.py (standard library only)
     "docuware": "python:3.12-slim",  # runs app/services/docuware/server.py (standard library only)  # built from services/m365 (npm release, pinned)
     "terminal": "ghcr.io/open-webui/open-terminal:0.19.1",  # full image: the only one with multi-user mode
     "hindsight": "images.hindsight.ai/hindsight:latest",
@@ -158,6 +159,7 @@ MODULES = [
     ("m365read", "Microsoft-365-Dokumente", "Liest Dateien aus OneDrive/SharePoint und Mail-Anhänge als Text (über Docling)", True),
     ("docpreview", "Dokumentvorschau", "Gotenberg (LibreOffice): zeigt Word, Excel und PowerPoint von Hermes als PDF an", True),
     ("terminal", "Open Terminal", "Arbeitsrechner für das Modell im Chat: Shell, Dateien, Python (je Benutzer ein eigenes Konto)", True),
+    ("radar", "Ausschreibungs-Radar", "Holt öffentliche Ausschreibungen, bewertet sie mit dem Sprachmodell, Portal unter /radar/", True),
     ("hindsight-db", "Hindsight-Datenbank", "PostgreSQL mit pgvector für das Langzeitgedächtnis", True),
     ("hindsight", "Hindsight", "Langzeitgedächtnis für Hermes (Fakten, Personen, Zusammenhänge), mit Oberfläche", True),
 ]
@@ -191,6 +193,9 @@ CATALOG = [
     {"id": "terminal", "label": "Open Terminal", "icon": "terminal",
      "desc": "Arbeitsrechner für das Modell im Chat: Dateien bearbeiten, Python und Shell ausführen, nur für gewählte Gruppen",
      "services": ["terminal"]},
+    {"id": "radar", "label": "Ausschreibungs-Radar", "icon": "radar",
+     "desc": "Öffentliche Ausschreibungen aus ganz Deutschland, gefiltert und vom Sprachmodell bewertet, im Portal für gewählte Gruppen",
+     "services": ["radar"]},
     {"id": "genui", "label": "Interaktive Antworten (OpenUI)", "icon": "spark",
      "desc": "Generative UI: Diagramme, Tabellen, Formulare und Karten direkt im Chat (Werkzeug für Open WebUI)",
      "services": []},
@@ -499,6 +504,40 @@ def embedding_endpoint(cfg: dict) -> tuple[str, str, str]:
     return "http://embeddings:8080/v1", "none", "bge-m3"
 
 
+# Ausschreibungs-Radar: categories with CPV code prefixes (Common Procurement Vocabulary) and keywords
+# (found in title and description, also inside compound words); a notice counts when one of them fits.
+RADAR_DEFAULTS = {
+    "categories": [
+        {"name": "Stahlbau", "cpv": ["45223100", "45223110", "45262400", "44212"],
+         "keywords": ["Stahlbau", "Stahlkonstruktion", "Stahltragwerk", "Stahlhalle"]},
+        {"name": "Modulbau", "cpv": ["45223800", "44211"],
+         "keywords": ["Modulbau", "Modulgebäude", "Raummodul", "Containeranlage", "Systembau"]},
+        {"name": "Parkhausbau", "cpv": ["45213312", "45223300"],
+         "keywords": ["Parkhaus", "Parkdeck", "Parkpalette", "Tiefgarage"]},
+        {"name": "Hallenbau", "cpv": ["45213250", "45213251", "45213252", "45212225", "45213220"],
+         "keywords": ["Lagerhalle", "Produktionshalle", "Logistikhalle", "Industriehalle", "Sporthalle", "Hallenbau",
+                      "Gewerbehalle"]},
+        {"name": "Brückenbau", "cpv": ["452211", "45221100", "45221110", "45221111", "45221113"],
+         "keywords": ["Brücke", "Brückenbau", "Überführung", "Fußgängersteg", "Radwegbrücke"]},
+        {"name": "Fassade", "cpv": ["45443", "45262650", "45421160"],
+         "keywords": ["Fassade", "Vorhangfassade", "Pfosten-Riegel", "Glasfassade", "Metallfassade"]},
+        {"name": "Generalunternehmer", "cpv": [],
+         "keywords": ["Generalunternehmer", "GU-Leistung", "Generalübernehmer", "schlüsselfertig"]},
+    ],
+    "min_value": 100000,     # notices without a value stay in (marked as unknown)
+    "profile": "",           # what the company builds and can take on: the model rates every notice against it
+    "model": "",             # empty: the model of Hermes, else the chat's task model
+    "interval_hours": 6, "days_back": 14,
+    "view_groups": "",       # Open WebUI groups (from Entra) that see the portal; empty = admins only
+    "edit_groups": "",       # groups that set status and notes; admins always
+}
+
+
+def radar_model(cfg: dict) -> str:
+    return (solution_conf(cfg, "radar")["settings"].get("model") or hermes_model(cfg)
+            or cfg["chat"].get("task_model") or "").strip()
+
+
 def solution_conf(cfg: dict, sid: str) -> dict:
     """Settings of a solution, with the catalog's defaults."""
     cat = CATALOG_BY_ID.get(sid, {})
@@ -517,6 +556,8 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                            "sandbox_cpus": 2, "sandbox_idle_hours": 2},
                 "hindsight": {"mode": "deploy", "model": "", "reranker": "local", "url": "", "key": ""},
                 "genui": {"source": "local", "default_on": True},
+                # tenders of the Bekanntmachungsservice (all German notices, national and EU), see RADAR_DEFAULTS
+                "radar": json.loads(json.dumps(RADAR_DEFAULTS)),
                 # workflows with an MCP Server Trigger, offered as tools in the chat: name, url, key, groups
                 "n8n": {"tools": []},
                 # one shared container, a Linux account per user (no security boundary between them);
@@ -1136,6 +1177,9 @@ def render_caddyfile(cfg: dict) -> str:
         for wk in ("oauth-authorization-server", "oauth-protected-resource"):
             handles.append(f"handle /.well-known/{wk}{M365_PATH}* {{\n\t\trewrite * /.well-known/{wk}\n"
                            "\t\treverse_proxy m365:3000\n\t}")
+    if "radar" in enabled_services(cfg):  # portal of the Ausschreibungs-Radar (sign-in via Open WebUI)
+        handles.append("redir /radar /radar/")
+        handles.append("handle /radar/* {\n\t\treverse_proxy radar:8000\n\t}")
     if openui_local(cfg):  # renderer of the OpenUI tool, loaded by the chat's sandboxed iframes
         handles.append(f"handle_path {OPENUI['path']}/* {{\n\t\troot * /srv/openui\n"
                        "\t\theader Cache-Control \"public, max-age=86400\"\n"
@@ -1958,6 +2002,21 @@ def render_compose(cfg: dict) -> dict:
             services["docuware"]["volumes"].append("files_data:/files")
             services["docuware"]["environment"].update(
                 {"DW_FILES": "/files", "DW_FILES_URL": webui_url(cfg).rstrip("/") + "/formica-files"})
+    if "radar" in active:
+        rd = solution_conf(cfg, "radar")["settings"]
+        b = cfg["backend"]
+        services["radar"] = {
+            "image": IMAGES["radar"], "restart": "unless-stopped", "networks": ["formica"],
+            "command": ["python3", "-u", "/app/radar.py"],
+            "volumes": [str(HOME / "app" / "services" / "radar") + ":/app:ro", "radar_data:/data"],
+            "environment": {"RADAR_BASE": "/radar", "RADAR_CONFIG": json.dumps({
+                "categories": rd.get("categories") or [], "min_value": rd.get("min_value") or 0,
+                "profile": rd.get("profile") or "", "interval_hours": rd.get("interval_hours") or 6,
+                "days_back": rd.get("days_back") or 14,
+                "view_groups": split_groups(rd.get("view_groups") or ""),
+                "edit_groups": split_groups(rd.get("edit_groups") or ""),
+                "llm": {"url": b.get("url") or "", "key": b.get("key") or "", "model": radar_model(cfg)}},
+                ensure_ascii=False)}}
     if "m365" in active:
         a = m365_app(cfg)
         services["m365"] = {
@@ -2039,7 +2098,7 @@ def render_compose(cfg: dict) -> dict:
                                     "qdrant_data", "embeddings_models", "whisper_models", "n8n_data", "terminal_home",
                                     "files_data", "images_models", "hermes_data", "hindsight_db",
                                     "hindsight_cache", "hermes_sandbox_lib", "hermes_sandbox_certs",
-                                    "hermes_bridge_tokens",
+                                    "hermes_bridge_tokens", "radar_data",
                                     *custom_vols)},
         "networks": {"formica": {}, **({HERMES_NET: {"internal": True}} if any(
             HERMES_NET in (sv.get("networks") or []) for sv in services.values()) else {})},
@@ -3043,7 +3102,7 @@ BACKUP_SKIP = {"embeddings_models", "whisper_models", "images_models", "hindsigh
                "hermes_bridge_tokens"}  # users' sign-ins for Hermes: not in a backup, they sign in again
 HELPER = "alpine:3"  # tar inside the volumes
 RCLONE = "rclone/rclone:latest"
-VOLUME_LABEL = {"postgres_data": "Open WebUI (Benutzer, Chats)", "openwebui_data": "Open WebUI (Dateien, Uploads)",
+VOLUME_LABEL = {"radar_data": "Ausschreibungs-Radar (Ausschreibungen, Bewertungen, Status)","postgres_data": "Open WebUI (Benutzer, Chats)", "openwebui_data": "Open WebUI (Dateien, Uploads)",
                 "qdrant_data": "Wissensdatenbanken (Vektoren)", "hermes_data": "Hermes (Profile, Gedächtnis, Skills)",
                 "hindsight_db": "Hindsight (Langzeitgedächtnis)", "n8n_data": "n8n (Workflows)",
                 "terminal_home": "Open Terminal (Arbeitsordner der Benutzer)",
@@ -3389,7 +3448,9 @@ def solutions_status(cfg: dict) -> list[dict]:
                                         if k == "tools" and isinstance(v, list) else v)
                                     for k, v in sc["settings"].items() if k != "key"},
                                  **({"key_set": bool(sc["settings"].get("key"))} if "key" in sc["settings"] else {})},
-                    "url": webui_url(cfg) if cat["id"] == "chat" else (route_url(cfg, rt) if rt else None),
+                    "url": webui_url(cfg) if cat["id"] == "chat" else webui_url(cfg).rstrip("/") + "/radar/"
+                    if cat["id"] == "radar" else (route_url(cfg, rt) if rt else None),
+                    **({"radar_model": radar_model(cfg)} if cat["id"] == "radar" else {}),
                     **({"ui_key": cfg["secrets"]["hindsight_ui"]} if cat["id"] == "hindsight" else {}),
                     **({"m365": {"redirect": m365_redirect(cfg), "public": webui_url(cfg) + M365_PATH,
                                  "permissions": sorted({p for a in m365_areas(cfg) for p in M365_PERMISSIONS[a]}),
@@ -4900,6 +4961,39 @@ class Handler(BaseHTTPRequestHandler):
                                 st["cpus"] = max(0.5, min(64.0, float(ds["cpus"])))
                         except (TypeError, ValueError):
                             return self._json(400, {"error": "Arbeitsspeicher (GB) und CPU-Kerne als Zahl angeben"})
+                    if sid == "radar":
+                        if isinstance(ds.get("categories"), list):
+                            cats = []
+                            for c in ds["categories"][:40]:
+                                if not isinstance(c, dict) or not str(c.get("name") or "").strip():
+                                    continue
+                                cpv = [x for x in re.split(r"[\s,;]+", str(c.get("cpv") or "") if not isinstance(
+                                    c.get("cpv"), list) else " ".join(map(str, c["cpv"]))) if x]
+                                bad = [x for x in cpv if not re.fullmatch(r"\d{2,8}", x.split("-")[0])]
+                                if bad:
+                                    return self._json(400, {"error": f"CPV-Code „{bad[0]}“: nur Ziffern, z. B. 45223 oder 45223100"})
+                                kws = c.get("keywords")
+                                kws = kws if isinstance(kws, list) else re.split(r"[,;\n]+", str(kws or ""))
+                                cats.append({"name": str(c["name"]).strip()[:60], "cpv": [x.split("-")[0] for x in cpv],
+                                             "keywords": [k.strip()[:60] for k in kws if k.strip()]})
+                            if not any(c["cpv"] or c["keywords"] for c in cats):
+                                return self._json(400, {"error": "Mindestens eine Kategorie mit CPV-Codes oder Suchbegriffen"})
+                            st["categories"] = cats
+                        try:
+                            if "min_value" in ds:
+                                st["min_value"] = max(0, int(float(str(ds["min_value"]).replace(".", "").replace(",", ".") or 0)))
+                            if "interval_hours" in ds:
+                                st["interval_hours"] = max(1, min(168, float(ds["interval_hours"])))
+                            if "days_back" in ds:
+                                st["days_back"] = max(1, min(90, int(ds["days_back"])))
+                        except (TypeError, ValueError):
+                            return self._json(400, {"error": "Mindestwert, Abstand und Tage als Zahl angeben"})
+                        for k in ("profile", "model"):
+                            if k in ds:
+                                st[k] = str(ds[k]).strip()[:6000]
+                        for k in ("view_groups", "edit_groups"):
+                            if k in ds:
+                                st[k] = ", ".join(split_groups(str(ds[k])))
                     if sid == "docuware":
                         for k in ("url", "organization", "user", "ca_pem", "client_id"):
                             if k in ds:
