@@ -538,6 +538,17 @@ RADAR_DEFAULTS = {
     "analysis_prompt": "",   # empty: the built-in one ({id} = the notice)
     "platforms": True,       # Hermes' proxy may reach the tender platforms the notices link to
     "research": True,        # web research (press, council, planner) by the radar via SearXNG, for Hermes
+    # Bauprojekte: construction projects from news and press releases (search patterns x regions, RSS feeds)
+    "projects_enabled": True,
+    "projects_regions": ["Hessen", "Thüringen", "Nordrhein-Westfalen", "Niedersachsen"],
+    "projects_queries": "\n".join([
+        "Neubau Logistikzentrum", "Neubau Logistikhalle", "Neubau Produktionshalle", "Spatenstich Halle",
+        "Parkhaus Neubau geplant", "Parkhaus soll gebaut werden", "neues Gewerbegebiet", "Gewerbegebiet Erschließung",
+        "Bebauungsplan Gewerbegebiet beschlossen", "Ansiedlung Unternehmen Neubau", "Werk Neubau investiert Millionen",
+        "Möbelhaus Neubau", "Fachmarktzentrum geplant", "Rechenzentrum Neubau geplant",
+        "Firmensitz Erweiterung Neubau Halle", "site:presseportal.de Neubau Halle"]),
+    "projects_feeds": "",
+    "projects_interval": 12,
 }
 
 
@@ -589,6 +600,11 @@ def radar_access(log=None) -> bool:
         if log:
             log(f"Ausschreibungs-Radar: {len(users)} Benutzer mit Zugriff")
     return True
+
+
+LANDS_DE = ("Baden-Württemberg", "Bayern", "Berlin", "Brandenburg", "Bremen", "Hamburg", "Hessen",
+            "Mecklenburg-Vorpommern", "Niedersachsen", "Nordrhein-Westfalen", "Rheinland-Pfalz", "Saarland", "Sachsen",
+            "Sachsen-Anhalt", "Schleswig-Holstein", "Thüringen")
 
 
 def radar_model(cfg: dict) -> str:
@@ -2122,9 +2138,14 @@ def render_compose(cfg: dict) -> dict:
                 "view_groups": split_groups(rd.get("view_groups") or ""),
                 "edit_groups": split_groups(rd.get("edit_groups") or ""),
                 "llm": {"url": b.get("url") or "", "key": b.get("key") or "", "model": radar_model(cfg)},
-                "analysis_prompt": rd.get("analysis_prompt") or ""},
+                "analysis_prompt": rd.get("analysis_prompt") or "",
+                "projects": {"enabled": bool(rd.get("projects_enabled", True)),
+                             "regions": rd.get("projects_regions") or [],
+                             "queries": [q for q in (rd.get("projects_queries") or "").splitlines() if q.strip()],
+                             "feeds": [f for f in (rd.get("projects_feeds") or "").splitlines() if f.strip()],
+                             "interval_hours": rd.get("projects_interval") or 12}},
                 ensure_ascii=False)}}
-        if "searxng" in active and rd.get("research", True):
+        if "searxng" in active and (rd.get("research", True) or rd.get("projects_enabled", True)):
             services["radar"]["environment"]["RADAR_SEARXNG"] = "http://searxng:8080"
             if cfg["rag"]["docling"]:  # PDFs (council papers) and Office files found by the research
                 services["radar"]["environment"]["RADAR_DOCLING"] = "http://docling:5001"
@@ -5129,7 +5150,20 @@ class Handler(BaseHTTPRequestHandler):
                         for k in ("profile", "model"):
                             if k in ds:
                                 st[k] = str(ds[k]).strip()[:6000]
-                        for k in ("analysis", "platforms", "research"):
+                        if isinstance(ds.get("projects_regions"), list):
+                            st["projects_regions"] = [r for r in ds["projects_regions"] if r in LANDS_DE]
+                        for k in ("projects_queries", "projects_feeds"):
+                            if k in ds:
+                                lines = [ln.strip() for ln in str(ds[k]).splitlines() if ln.strip()][:80]
+                                if k == "projects_feeds" and any(not re.match(r"^https?://", ln) for ln in lines):
+                                    return self._json(400, {"error": "RSS-Feeds: je Zeile eine Adresse mit http(s)://"})
+                                st[k] = "\n".join(ln[:200] for ln in lines)
+                        if "projects_interval" in ds:
+                            try:
+                                st["projects_interval"] = max(2, min(168, float(ds["projects_interval"])))
+                            except (TypeError, ValueError):
+                                return self._json(400, {"error": "Abstand der Projektsuche in Stunden"})
+                        for k in ("analysis", "platforms", "research", "projects_enabled"):
                             if k in ds:
                                 st[k] = bool(ds[k])
                         if "analysis_prompt" in ds:

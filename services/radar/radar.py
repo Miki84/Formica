@@ -10,6 +10,7 @@ import base64
 import html as htmllib
 import ipaddress
 import socket
+import sys
 import hashlib
 import hmac
 import io
@@ -105,6 +106,7 @@ def init_db() -> None:
         CREATE TABLE IF NOT EXISTS analyses (
             key TEXT PRIMARY KEY, state TEXT, text TEXT, by TEXT, started TEXT, finished TEXT, error TEXT);
         """)
+        projects.init(c)
     settings_changed()
 
 
@@ -605,7 +607,7 @@ def stats() -> dict:
     return {"notices": n, "rated": rated, "from": days[0], "to": days[1], **_status,
             "categories": [c.get("name") for c in CATEGORIES], "states": STATES, "min_value": MIN_VALUE,
             "lands": sorted(set(NUTS_LAND.values())), "model": LLM.get("model") or "",
-            "analysis": bool(BRIDGE and BRIDGE_KEY and JWT_SECRET)}
+            "analysis": bool(BRIDGE and BRIDGE_KEY and JWT_SECRET), "projects": projects.stats()}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -656,6 +658,11 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith("/api/notice/"):
             d = notice_detail(urllib.parse.unquote(path[len("/api/notice/"):]))
             return self.send(200 if d else 404, d or {"error": "nicht gefunden"})
+        if path == "/api/projects":
+            return self.send(200, projects.rows(q))
+        if path.startswith("/api/project/"):
+            d = projects.detail(urllib.parse.unquote(path[len("/api/project/"):]))
+            return self.send(200 if d else 404, d or {"error": "nicht gefunden"})
         self.send(404, {"error": "nicht gefunden"})
 
     def do_DELETE(self):
@@ -693,6 +700,7 @@ class Handler(BaseHTTPRequestHandler):
             if not user["admin"]:
                 return self.send(403, {"error": "nur Admins"})
             _fetch_now.set()
+            projects._now.set()
             return self.send(200, {"ok": True})
         if path.startswith("/api/notice/") and path.endswith("/analyse"):
             if not user["edit"]:
@@ -751,10 +759,18 @@ def bridge_jwt(user: dict) -> str:
     return head + "." + base64.urlsafe_b64encode(sig).rstrip(b"=").decode()
 
 
+def subject(key: str) -> dict | None:
+    """A notice, or a project ("p:12") in the same shape (check, research, notes)."""
+    if key.startswith("p:"):
+        d = projects.detail(key)
+        return projects.as_subject(d) if d else None
+    return notice_detail(key)
+
+
 def analysis_start(key: str, user: dict) -> str:
     if not (BRIDGE and BRIDGE_KEY and JWT_SECRET):
         raise PermissionError("Tiefenprüfung ist nicht eingerichtet (Hermes in Formica einschalten).")
-    if not notice_detail(key):
+    if not subject(key):
         raise KeyError("Ausschreibung nicht gefunden")
     with LOCK:
         if key in _running:
@@ -771,7 +787,7 @@ def analysis_run(key: str, user: dict) -> None:
     text, err = "", ""
     try:
         with _slots:
-            prompt = (ANALYSIS_PROMPT or DEFAULT_ANALYSIS).replace("{id}", key)
+            prompt = (projects.ANALYSIS if key.startswith("p:") else ANALYSIS_PROMPT or DEFAULT_ANALYSIS).replace("{id}", key)
             body = json.dumps({"model": "hermes", "stream": False,
                                "messages": [{"role": "user", "content": prompt}]}).encode()
             req = urllib.request.Request(BRIDGE + "/v1/chat/completions", data=body, headers={
@@ -877,7 +893,7 @@ def research_queries(d: dict) -> list[str]:
     words = [w for w in re.findall(r"[A-Za-zÄÖÜäöüß][\wÄÖÜäöüß-]{2,}", d["title"]) if w.lower() not in STOP][:6]
     place = d["city"] or (d.get("details") or {}).get("ort") or ""
     planer = (d.get("details") or {}).get("planer") or ""
-    qs = [" ".join(words + [place]), f"{re.split(r'[,–(]', d['buyer'])[0][:60]} {' '.join(words[:3])}", f"{place} Gemeinderat {' '.join(words[:3])}"]
+    qs = [" ".join(words + ([place] if place and place.lower() not in " ".join(words).lower() else [])), f"{re.split(r'[,–(]', d['buyer'])[0][:60]} {' '.join(words[:3])}", f"{place} Gemeinderat {' '.join(words[:3])}"]
     if planer:
         qs.append(f"{planer} {place}")
     return [re.sub(r"\s+", " ", q).strip()[:160] for q in qs if q.strip()]
@@ -886,10 +902,10 @@ def research_queries(d: dict) -> list[str]:
 def t_research(user, a: dict):
     if not SEARXNG:
         raise PermissionError("Websuche ist in Formica nicht eingeschaltet (Lösung „Websuche“).")
-    d = notice_detail(str(a.get("id") or ""))
+    d = subject(str(a.get("id") or ""))
     if not d:
-        raise KeyError("Ausschreibung nicht gefunden")
-    skip = {"oeffentlichevergabe.de"} | {(urllib.parse.urlsplit(x["url"]).hostname or "") for x in d["documents"]}
+        raise KeyError("Ausschreibung oder Projekt nicht gefunden")
+    skip = {"oeffentlichevergabe.de"} if not d["key"].startswith("p:") else set() | {(urllib.parse.urlsplit(x["url"]).hostname or "") for x in d["documents"]}
     seen, results = set(), []
     for q in research_queries(d):
         try:
@@ -1045,8 +1061,8 @@ def t_status(user, a: dict):
     key, state = str(a.get("id") or ""), a.get("status")
     if state not in STATES:
         raise ValueError("Status: " + ", ".join(STATES))
-    if not notice_detail(key):
-        raise KeyError("Ausschreibung nicht gefunden")
+    if not subject(key):
+        raise KeyError("Ausschreibung oder Projekt nicht gefunden")
     with LOCK, db() as c:
         old = c.execute("SELECT note FROM states WHERE key=?", (key,)).fetchone()
         note = str(a["notiz"])[:2000] if a.get("notiz") is not None else (old["note"] if old else "")
@@ -1057,7 +1073,7 @@ def t_status(user, a: dict):
 
 def t_save_analysis(user, a: dict):
     key, text = str(a.get("id") or ""), str(a.get("analyse") or "").strip()
-    if not notice_detail(key):
+    if not subject(key):
         raise KeyError("Ausschreibung nicht gefunden")
     if len(text) < 50:
         raise ValueError("Analyse fehlt oder ist zu kurz")
@@ -1118,6 +1134,19 @@ MCP_TOOLS = {
     "radar_recherche_lesen": (t_research_read, "Text der gewählten Treffer aus radar_recherche lesen (höchstens 5).", {
         "type": "object", "properties": {"id": S, "nummern": {"type": "array", "items": {"type": "integer"}}},
         "required": ["id", "nummern"]}),
+    "radar_projekte": (lambda u, a: projects.t_projects(u, a), "Bauprojekte suchen, die aus Presse, Nachrichten und "
+                       "frühen amtlichen Hinweisen erkannt wurden (private und öffentliche Bauherren, vor einer "
+                       "Ausschreibung): Hallen, Parkhäuser, Gewerbegebiete, Ansiedlungen. Mit Score und Folgebedarf.", {
+        "type": "object", "properties": {
+            "text": {**S, "description": "Suchwort: Name, Bauherr, Ort, Art"},
+            "bundesland": S, "art": {**S, "description": "z. B. Logistikhalle, Parkhaus"},
+            "min_score": {"type": "integer"}, "status": {**S, "enum": list(STATES)},
+            "seit": {**S, "description": "zuletzt aktualisiert ab JJJJ-MM-TT"},
+            "sortierung": {**S, "enum": ["bewertung", "neueste"]}, "anzahl": {"type": "integer"}}}),
+    "radar_projekt_details": (lambda u, a: projects.t_project(u, a), "Alle Angaben zu einem Bauprojekt mit Quellen "
+                              "(Artikel mit Datum).", {
+        "type": "object", "properties": {"id": {**S, "description": "id aus radar_projekte, z. B. p:12"}},
+        "required": ["id"]}),
     "radar_analyse_speichern": (t_save_analysis, "Eine Tiefenprüfung (Analyse der Vergabeunterlagen) zur Ausschreibung "
                                 "speichern, damit das Team sie im Portal sieht. Nur nach einer echten Prüfung.", {
         "type": "object", "properties": {"id": S, "analyse": {**S, "description": "die Analyse als Text/Markdown"}},
@@ -1165,7 +1194,8 @@ def mcp_rpc(user: dict, m: dict):
         # without access, no tools: the model does not even see the radar
         return ok({"tools": [{"name": n, "description": d, "inputSchema": sc} for n, (_f, d, sc) in MCP_TOOLS.items()
                              if user["view"] and (n != "radar_status" or user.get("edit"))
-                             and (SEARXNG or not n.startswith("radar_recherche"))]})
+                             and (SEARXNG or not n.startswith("radar_recherche"))
+                             and (projects.enabled() or not n.startswith("radar_projekt"))]})
     if method == "tools/call":
         name, args = params.get("name"), params.get("arguments") or {}
         if name not in MCP_TOOLS:
@@ -1180,6 +1210,10 @@ def mcp_rpc(user: dict, m: dict):
             return ok({"content": [{"type": "text", "text": f"Fehler: {e}"}], "isError": True})
     return {"jsonrpc": "2.0", "id": mid, "error": {"code": -32601, "message": f"unbekannt: {method}"}}
 
+
+import projects  # noqa: E402 - uses the functions above
+
+projects.R = sys.modules[__name__]
 
 PAGE_LOGIN = """<!doctype html><html lang=de><meta charset=utf-8><title>Ausschreibungs-Radar</title>
 <body style="font-family:system-ui;max-width:520px;margin:15vh auto;padding:0 20px"><h2>Ausschreibungs-Radar</h2>
@@ -1196,6 +1230,7 @@ def main() -> None:
         f"Modell {LLM.get('model') or '(keins)'}")
     threading.Thread(target=fetch_loop, daemon=True).start()
     threading.Thread(target=rate_loop, daemon=True).start()
+    projects.start()
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 
 

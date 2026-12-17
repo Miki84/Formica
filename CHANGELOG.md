@@ -1,5 +1,13 @@
 # Änderungen
 
+## 0.20.0
+- Ausschreibungs-Radar: **Bauprojekte** aus Presse und Nachrichten, auch von privaten Bauherren und bevor etwas ausgeschrieben ist.
+  - Quellen: Suchmuster (z. B. „Neubau Logistikhalle“, „Parkhaus geplant“, „neues Gewerbegebiet“, „Möbelhaus Neubau“) je gewählter Region über SearXNG (Nachrichten des letzten Monats), dazu beliebige RSS-Feeds (Regionalzeitungen, Wirtschaftsförderungen, IHK, Presseportal). Suchmuster, Feeds, Regionen (vorbelegt: Hessen, Thüringen, Nordrhein-Westfalen, Niedersachsen) und Abstand sind in der Radar-Karte einstellbar.
+  - Das Sprachmodell prüft jede Meldung: Ist das ein konkretes Bauvorhaben? Es zieht Bauherr, Entwickler, Art, Ort, Größe, Investition, Stand, Zeitplan und Planer heraus, schätzt den Folgebedarf (z. B. Parkhaus bei einem neuen Möbelhaus, als Einschätzung gekennzeichnet) und bewertet gegen das Unternehmensprofil. Meldungen zum selben Projekt werden zusammengeführt, der Stand folgt der neuesten.
+  - Portal: neuer Reiter „Bauprojekte“ mit Filtern, Quellen je Projekt, Status und Notiz, Tiefenprüfung durch Hermes (Beteiligte, Stand, Bedarf, nächster Schritt).
+  - Chat und Hermes: `radar_projekte` und `radar_projekt_details`; `radar_recherche` arbeitet auch für Projekte.
+  - Gespeichert werden nur Überschrift, Link und eine eigene Zusammenfassung, keine Artikeltexte.
+
 ## 0.19.1
 - Hindsight flutet das Modell-Backend nicht mehr. Ab Werk schickt Hindsight bis zu 32 Anfragen gleichzeitig an das Sprachmodell; das ist für Cloud-Anbieter gedacht und belegt auf einem eigenen Cluster alle Plätze, sodass Chat und Hermes warten. Formica begrenzt das jetzt auf **2 gleichzeitig** (einstellbar in der Hindsight-Karte, „gleichzeitig“): Speichern höchstens halb so viele, Zusammenfassen 1, Zeitlimit je Anfrage 5 Minuten statt 2.
 

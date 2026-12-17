@@ -1226,6 +1226,12 @@ async function loadSolutions() {
       <div class="opts"><span class="small muted">Bewertung</span>
         <input type="text" data-rd="model" style="min-width:260px" placeholder="Modell (leer = ${esc(x.radar_model || "Modell von Hermes")})" value="${esc(st.model || "")}"></div>
       <textarea data-rd="profile" rows="5" style="width:100%" placeholder="Unternehmensprofil für die Bewertung: was Sie bauen, typische Auftragsgrößen, Stärken, was nicht passt (z. B. reine Tiefbau- oder Elektroarbeiten), bevorzugte Regionen">${esc(st.profile || "")}</textarea>
+      <div class="small muted" style="margin-top:10px">Bauprojekte (private und öffentliche Bauvorhaben aus Presse und Nachrichten, vor einer Ausschreibung)</div>
+      <div class="opts"><label class="small"><input type="checkbox" data-rd="projects_enabled"${st.projects_enabled !== false ? " checked" : ""}> suchen</label>
+        <span class="small muted">alle</span><input type="number" data-rd="projects_interval" min="2" max="168" style="max-width:70px" value="${esc(String(st.projects_interval ?? 12))}"><span class="small muted">Std.</span></div>
+      <div class="opts" id="rd-lands">${LANDS_DE.map((l) => `<label class="small"><input type="checkbox" value="${esc(l)}"${(st.projects_regions || []).includes(l) ? " checked" : ""}> ${esc(l)}</label>`).join("")}</div>
+      <div class="opts" style="align-items:flex-start"><textarea data-rd="projects_queries" rows="6" style="flex:1;min-width:280px" placeholder="Suchmuster, je Zeile eines; das Radar hängt jede Region an">${esc(st.projects_queries || "")}</textarea>
+        <textarea data-rd="projects_feeds" rows="6" style="flex:1;min-width:280px" placeholder="RSS-Feeds, je Zeile eine Adresse (Regionalzeitung, Wirtschaftsförderung, IHK, Presseportal)">${esc(st.projects_feeds || "")}</textarea></div>
       <div class="opts"><span class="small muted">Tiefenprüfung</span>
         <label class="small" title="Knopf „Hermes prüfen lassen“ im Portal: der Hermes des Benutzers lädt und liest die Vergabeunterlagen"><input type="checkbox" data-rd="analysis"${st.analysis !== false ? " checked" : ""}> durch Hermes</label>
         <label class="small" title="Der Hermes-Proxy darf die Vergabeplattformen erreichen, auf die die Ausschreibungen verlinken (Liste pflegt das Radar)"><input type="checkbox" data-rd="platforms"${st.platforms !== false ? " checked" : ""}> Vergabeplattformen für Hermes freigeben</label>
@@ -1242,6 +1248,7 @@ async function loadSolutions() {
       <b>Änderungen</b> gelten nach „Speichern“ sofort: Neue Kategorien, Mindestwert oder Ausschlusswörter lesen den ganzen Zeitraum neu ein; was nicht mehr passt, verschwindet (außer Ausschreibungen mit Status oder Notiz). Bereits bewertete behalten ihre Bewertung. Ein geändertes Unternehmensprofil, Modell oder geänderte Kategorienamen lassen alles neu bewerten, das dauert je nach Menge einige Stunden.<br>
       <b>Im Chat</b>: Werkzeug „Ausschreibungs-Radar“ (suchen, Details, Überblick, Status setzen mit Schreibrecht), nur für die Lesegruppen sichtbar. Hermes bekommt dieselben Werkzeuge für Benutzer dieser Gruppen. Gruppenänderungen wirken nach spätestens zehn Minuten.<br>
       <b>Tiefenprüfung</b>: Wer Status setzen darf, sieht im Portal „Hermes prüfen lassen“. Sein eigener Hermes lädt die Vergabeunterlagen, liest sie und schreibt eine Kurzanalyse, die das ganze Team im Portal sieht (einige Minuten, höchstens zwei gleichzeitig). Braucht Hermes mit eigenem Arbeitscontainer je Benutzer. Plattformen mit Registrierung liefern ohne Anmeldung oft nur die Bekanntmachung; das steht dann in der Analyse.<br>
+      <b>Bauprojekte</b>: Das Radar sucht mit jedem Suchmuster je gewählter Region über SearXNG (Lösung „Websuche“, Nachrichten des letzten Monats) und liest die RSS-Feeds. Das Sprachmodell prüft jede Meldung (ist das ein konkretes Bauvorhaben?), zieht Bauherr, Art, Ort, Größe, Stand und Planer heraus, schätzt den Folgebedarf und führt Meldungen zum selben Projekt zusammen. Ohne gewählte Region: ganz Deutschland. Gespeichert werden nur Überschrift, Link und eine eigene Zusammenfassung. Im Portal unter „Bauprojekte“, im Chat mit radar_projekte.<br>
       <b>Umfeld-Recherche</b>: Das Radar selbst sucht über Ihr SearXNG (Lösung „Websuche“) und liest die Seiten; Hermes wählt nur unter den Treffern. PDFs und Office-Dateien (Ratsvorlagen, Beschlüsse) liest es über Docling. Die Suchbegriffe bildet das Radar aus der Ausschreibung, Seiten kommen nur aus den Treffern, Adressen im Firmennetz sind gesperrt. So kann eine fremde Seite Hermes nicht dazu bringen, Daten aus Mails oder DocuWare nach außen zu geben; der Hermes-Proxy bleibt eng.</p>` : "";
     const ms = x.m365 || {};
     const m365 = x.id === "m365" ? `<div class="opts"><span class="small muted">Entra-App</span>
@@ -1376,9 +1383,12 @@ async function solDocuware() {
   await apply(false);
 }
 let RADAR_ROW = null;
+const LANDS_DE = ["Baden-Württemberg", "Bayern", "Berlin", "Brandenburg", "Bremen", "Hamburg", "Hessen", "Mecklenburg-Vorpommern",
+  "Niedersachsen", "Nordrhein-Westfalen", "Rheinland-Pfalz", "Saarland", "Sachsen", "Sachsen-Anhalt", "Schleswig-Holstein", "Thüringen"];
 async function solRadar() {
   const settings = {};
   document.querySelectorAll("[data-rd]").forEach(e => { settings[e.dataset.rd] = e.type === "checkbox" ? e.checked : e.value; });
+  settings.projects_regions = [...document.querySelectorAll("#rd-lands input:checked")].map(e => e.value);
   settings.categories = [...document.querySelectorAll("#rd-cats .rd-cat")].map(row => {
     const c = {};
     row.querySelectorAll("[data-rc]").forEach(e => { c[e.dataset.rc] = e.value; });

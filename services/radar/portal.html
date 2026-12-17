@@ -10,6 +10,8 @@
 *{box-sizing:border-box}body{margin:0;font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif;background:var(--bg);color:var(--ink)}
 header{display:flex;align-items:center;gap:16px;padding:14px 22px;border-bottom:1px solid var(--line);background:var(--card);position:sticky;top:0;z-index:2}
 header h1{font-size:17px;margin:0}header .muted{font-size:12px}
+.tabs{display:flex;gap:4px}.tabs button{border-radius:999px}.tabs button[aria-pressed=true]{background:var(--acc);border-color:var(--acc);color:#fff}
+.hint{font-size:12px;color:var(--muted);padding:0 22px}
 .muted{color:var(--muted)}main{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
 .filters{display:flex;flex-wrap:wrap;gap:8px;padding:12px 22px;align-items:center}
 input,select,textarea,button{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:6px 9px}
@@ -34,13 +36,24 @@ a{color:var(--acc)}
 <body>
 <header>
   <h1>Ausschreibungs-Radar</h1>
+  <div class="tabs"><button id="tab-n" aria-pressed="true" onclick="tab('n')">Ausschreibungen</button><button id="tab-p" aria-pressed="false" onclick="tab('p')" style="display:none">Bauprojekte</button></div>
   <span class="muted" id="stats"></span>
   <span style="flex:1"></span>
   <span class="muted" id="me"></span>
   <button id="fetchbtn" style="display:none" onclick="fetchNow()">Jetzt abrufen</button>
 </header>
 <main>
-  <div class="filters">
+  <div class="filters" id="pfilters" style="display:none">
+    <input id="pq" placeholder="Suche: Projekt, Bauherr, Ort, Art" style="min-width:240px">
+    <select id="pland"><option value="">alle Regionen</option></select>
+    <input id="part" placeholder="Art, z. B. Parkhaus" style="max-width:170px">
+    <select id="pmin"><option value="">jede Bewertung</option><option value="70">ab 70 (sehr passend)</option><option value="50">ab 50</option><option value="30">ab 30</option></select>
+    <select id="pstate"><option value="">jeder Status</option></select>
+    <select id="psort"><option value="score">nach Bewertung</option><option value="">zuletzt aktualisiert</option><option value="neu">neu entdeckt</option></select>
+    <span class="muted" id="pcount"></span>
+  </div>
+  <div class="hint" id="phint" style="display:none"></div>
+  <div class="filters" id="nfilters">
     <input id="q" placeholder="Suche: Titel, Auftraggeber, Ort" style="min-width:240px">
     <select id="cat"><option value="">alle Kategorien</option></select>
     <select id="land"><option value="">ganz Deutschland</option></select>
@@ -67,8 +80,25 @@ async function api(path, body) {
   if (!r.ok) throw new Error(d.error || r.status);
   return d;
 }
+let VIEW = "n";
+function tab(v) {
+  VIEW = v;
+  $("tab-n").setAttribute("aria-pressed", v === "n"); $("tab-p").setAttribute("aria-pressed", v === "p");
+  $("nfilters").style.display = v === "n" ? "" : "none";
+  $("pfilters").style.display = $("phint").style.display = v === "p" ? "" : "none";
+  load();
+}
+function open_(key) { return String(key).startsWith("p:") ? pdetail(key) : detail(key); }
 async function init() {
   [ME, ST] = await Promise.all([api("/api/me"), api("/api/stats")]);
+  const P = ST.projects || {};
+  if (P.enabled) {
+    $("tab-p").style.display = "";
+    for (const l of (P.regions && P.regions.length ? P.regions : P.lands)) $("pland").insertAdjacentHTML("beforeend", `<option>${esc(l)}</option>`);
+    for (const s of ST.states) $("pstate").insertAdjacentHTML("beforeend", `<option>${esc(s)}</option>`);
+    for (const id of ["pland","pmin","pstate","psort"]) $(id).onchange = load;
+    let pt; for (const id of ["pq","part"]) $(id).oninput = () => { clearTimeout(pt); pt = setTimeout(load, 300); };
+  }
   $("me").textContent = ME.name + (ME.edit ? "" : " (nur lesen)");
   if (ME.admin) $("fetchbtn").style.display = "";
   for (const c of ST.categories) $("cat").insertAdjacentHTML("beforeend", `<option>${esc(c)}</option>`);
@@ -77,15 +107,17 @@ async function init() {
   showStats();
   for (const id of ["cat","land","min_score","state","open","sort"]) $(id).onchange = load;
   let t; $("q").oninput = () => { clearTimeout(t); t = setTimeout(load, 300); };
-  await load();
-  const m = location.hash.match(/^#n=(.+)$/);  // link from the chat: open that notice
-  if (m) detail(decodeURIComponent(m[1])).catch(() => {});
+  const m = location.hash.match(/^#n=(.+)$/);  // link from the chat: open that notice or project
+  const k = m ? decodeURIComponent(m[1]) : "";
+  if (k.startsWith("p:") && P.enabled) tab("p"); else await load();
+  if (k) open_(k).catch(() => {});
 }
 function showStats() {
   $("stats").textContent = `${ST.notices} Ausschreibungen, ${ST.rated} bewertet` + (ST.from ? `, Daten ${day(ST.from)} bis ${day(ST.to)}` : "")
     + (ST.fetching ? " · Abruf läuft" : "") + (ST.rating ? " · Bewertung läuft" : "") + (ST.min_value ? ` · ab ${eur(ST.min_value)}` : "");
 }
 async function load() {
+  if (VIEW === "p") return pload();
   const p = new URLSearchParams();
   for (const id of ["q","cat","land","min_score","state","sort"]) if ($(id).value) p.set(id, $(id).value);
   if ($("open").checked) p.set("open", "1");
@@ -145,18 +177,63 @@ let POLL = null;
 function analysisBox(d) {
   const a = d.analysis;
   clearTimeout(POLL);
-  if (a && a.state === "läuft") POLL = setTimeout(() => { if ($("drawer").classList.contains("open")) detail(d.key); }, 10000);
+  if (a && a.state === "läuft") POLL = setTimeout(() => { if ($("drawer").classList.contains("open")) open_(d.key); }, 10000);
   const btn = ST.analysis && ME.edit ? `<button onclick="analyse('${esc(d.key)}')"${a && a.state === "läuft" ? " disabled" : ""}>${a ? "Erneut prüfen" : "Hermes prüfen lassen"}</button>` : "";
   if (!a && !btn) return "";
   return `<div class="box"><b>Tiefenprüfung</b> ${btn}
-    ${!a ? '<p class="muted">Hermes lädt die Vergabeunterlagen, liest sie und schreibt eine Kurzanalyse (Umfang, Termine, Anforderungen, Risiken, Empfehlung). Dauert einige Minuten.</p>' :
+    ${!a ? (String(d.key).startsWith("p:") ? '<p class="muted">Hermes recherchiert das Projekt (Bauherr, Beteiligte, Stand, Bedarf) und schlägt den nächsten Schritt vor. Dauert einige Minuten.</p>' : '<p class="muted">Hermes lädt die Vergabeunterlagen, liest sie und schreibt eine Kurzanalyse (Umfang, Termine, Anforderungen, Risiken, Empfehlung). Dauert einige Minuten.</p>') :
       a.state === "läuft" ? `<p class="muted">Hermes prüft gerade (gestartet von ${esc(a.by)}, ${new Date(a.started).toLocaleTimeString("de-DE")}). Diese Ansicht aktualisiert sich.</p>` :
       a.state === "Fehler" ? `<p class="muted">Fehlgeschlagen: ${esc(a.error)}</p>` :
       `<div class="muted" style="font-size:12px">von ${esc(a.by)}, ${new Date(a.finished).toLocaleString("de-DE")}</div><div class="md">${md(a.text)}</div>`}</div>`;
 }
 async function analyse(key) {
-  try { await api(`/api/notice/${encodeURIComponent(key)}/analyse`, {}); detail(key); }
+  try { await api(`/api/notice/${encodeURIComponent(key)}/analyse`, {}); open_(key); }
   catch (e) { alert(e.message); }
+}
+function pshowStats() {
+  const P = ST.projects || {}, it = P.items || {};
+  $("phint").textContent = `${P.projects || 0} Bauprojekte aus ${(it["Projekt"] || 0)} Meldungen` +
+    (P.regions && P.regions.length ? ` · Regionen: ${P.regions.join(", ")}` : " · ganz Deutschland") +
+    (it["neu"] ? ` · ${it["neu"]} Meldungen noch zu prüfen` : "") + (P.collecting ? " · Suche läuft" : "") +
+    (P.extracting ? " · Prüfung läuft" : "") + (P.search ? "" : " · Websuche (SearXNG) nicht eingeschaltet: nur RSS-Feeds") +
+    ". Angaben aus Presseberichten, Folgebedarf ist eine Einschätzung des Modells.";
+}
+async function pload() {
+  pshowStats();
+  const p = new URLSearchParams();
+  for (const [id, k] of [["pq","q"],["pland","land"],["part","art"],["pmin","min_score"],["pstate","state"],["psort","sort"]]) if ($(id).value) p.set(k, $(id).value);
+  const rows = await api("/api/projects?" + p);
+  $("pcount").textContent = rows.length + (rows.length === 500 ? "+ Projekte" : " Projekte");
+  $("list").innerHTML = rows.length ? rows.map(prow).join("") : '<div class="empty muted">Noch keine Bauprojekte für diese Auswahl. Die Suche läuft im Hintergrund, die ersten Ergebnisse kommen nach einigen Stunden.</div>';
+}
+function prow(r) {
+  return `<div class="item" onclick="pdetail('${esc(r.key)}')">
+    <div class="score" style="background:${color(r.score)}">${r.score ?? "–"}</div>
+    <div><h3>${esc(r.title)}</h3>
+      <div class="muted">${esc([r.art, r.bauherr || r.entwickler, [r.ort, r.land].filter(Boolean).join(", ")].filter(Boolean).join(" · "))}</div>
+      ${r.summary ? `<div style="margin-top:4px">${esc(r.summary)}</div>` : ""}
+      ${r.folgebedarf ? `<div class="muted" style="margin-top:3px">Folgebedarf (Einschätzung): ${esc(r.folgebedarf)}</div>` : ""}
+      <div class="chips">${r.stand ? `<span class="chip">${esc(r.stand)}</span>` : ""}${r.status && r.status !== "neu" ? `<span class="chip state">${esc(r.status)}</span>` : ""}${r.analysis === "fertig" ? '<span class="chip state">geprüft</span>' : r.analysis === "läuft" ? '<span class="chip">wird geprüft</span>' : ""}</div></div>
+    <div class="right">${r.investition ? `<b>${esc(r.investition)}</b><br>` : ""}${r.sources} ${r.sources === 1 ? "Quelle" : "Quellen"}<br><span class="muted">aktualisiert ${day(r.updated)}</span></div></div>`;
+}
+async function pdetail(key) {
+  const d = await api("/api/project/" + encodeURIComponent(key));
+  const states = ST.states.map((s) => `<option${(d.status || "neu") === s ? " selected" : ""}>${esc(s)}</option>`).join("");
+  const f = (k, v) => v ? `<dt>${k}</dt><dd>${esc(v)}</dd>` : "";
+  $("drawer").innerHTML = `<button style="float:right" onclick="closeDrawer()">Schließen</button>
+    <h2>${esc(d.title)}</h2><div class="muted">Bauprojekt · entdeckt ${day(d.first_seen)} · aktualisiert ${day(d.updated)}</div>
+    <div class="box"><b style="color:${color(d.score)}">Bewertung ${d.score ?? "–"}</b>${d.summary ? `<p>${esc(d.summary)}</p>` : ""}${d.reason ? `<p class="muted">${esc(d.reason)}</p>` : ""}
+      ${d.folgebedarf ? `<p><b>Folgebedarf (Einschätzung):</b> ${esc(d.folgebedarf)}</p>` : ""}</div>
+    <dl>${f("Art", d.art)}${f("Bauherr", d.bauherr)}${f("Entwickler/Investor", d.entwickler)}${f("Ort", [d.ort, d.land].filter(Boolean).join(", "))}
+      ${f("Größe", d.groesse)}${f("Investition", d.investition)}${f("Stand", d.stand)}${f("Zeitplan", d.zeitplan)}${f("Planer/GU", d.planer)}</dl>
+    ${analysisBox(d)}
+    <div class="box"><b>Status</b><br>${ME.edit ? `<select id="st">${states}</select>
+      <textarea id="note" rows="3" style="width:100%;margin-top:6px" placeholder="Notiz, z. B. wer Kontakt aufnimmt">${esc(d.note || "")}</textarea>
+      <button class="primary" onclick="saveState('${esc(d.key)}')">Speichern</button>` : esc(d.status || "neu") + (d.note ? `<p>${esc(d.note)}</p>` : "")}
+      ${d.by ? `<div class="muted" style="margin-top:6px">zuletzt von ${esc(d.by)}, ${new Date(d.at).toLocaleString("de-DE")}</div>` : ""}</div>
+    <div class="box"><b>Quellen</b>${(d.quellen || []).map((q) => `<div style="margin-top:6px"><a href="${esc(q.url)}" target="_blank" rel="noopener">${esc(q.title || q.url)}</a><div class="muted" style="font-size:12px">${esc(q.source || "")}${q.published || q.found ? " · " + esc(day((q.published || q.found).slice(0, 10)) || q.published) : ""}</div></div>`).join("")}</div>
+    <p class="muted" style="font-size:12px">Aus Presse- und Nachrichtenmeldungen erkannt; nur Überschriften, Links und eine eigene Zusammenfassung werden gespeichert. Bitte vor einer Kontaktaufnahme an der Quelle prüfen.</p>`;
+  $("drawer").classList.add("open");
 }
 function closeDrawer() { $("drawer").classList.remove("open"); }
 async function saveState(key) {
@@ -166,7 +243,7 @@ async function saveState(key) {
 async function rerate(key) { await api(`/api/notice/${encodeURIComponent(key)}/rerate`, {}); detail(key); }
 async function fetchNow() { await api("/api/fetch", {}); ST = await api("/api/stats"); showStats(); }
 document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeDrawer(); });
-setInterval(async () => { ST = await api("/api/stats"); showStats(); }, 30000);
+setInterval(async () => { ST = await api("/api/stats"); showStats(); if (VIEW === "p") pshowStats(); }, 30000);
 init().catch((e) => { $("list").innerHTML = `<div class="empty">Fehler: ${esc(e.message)}</div>`; });
 </script>
 </body>
