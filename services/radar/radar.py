@@ -83,7 +83,33 @@ def init_db() -> None:
             key TEXT PRIMARY KEY, state TEXT, note TEXT, by TEXT, at TEXT);
         CREATE TABLE IF NOT EXISTS days (day TEXT PRIMARY KEY, fetched TEXT, total INTEGER, kept INTEGER);
         CREATE INDEX IF NOT EXISTS i_pub ON notices(published);
+        CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT);
         """)
+    settings_changed()
+
+
+def fingerprint(obj) -> str:
+    import hashlib
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def settings_changed() -> None:
+    """Changed in Formica: filter (categories, value, exclusions) -> read every day again with the new filter;
+    notices nobody has marked are dropped first, so ones that no longer fit disappear. Changed profile or
+    model -> rate everything again."""
+    filt = fingerprint([CATEGORIES, MIN_VALUE, WORKS_ONLY, EXCLUDE])
+    rate = fingerprint([PROFILE, LLM.get("model"), [c.get("name") for c in CATEGORIES]])
+    with LOCK, db() as c:
+        old = dict(c.execute("SELECT k, v FROM meta").fetchall())
+        if old.get("filter") not in (None, filt):
+            n = c.execute("DELETE FROM notices WHERE key NOT IN (SELECT key FROM states WHERE state != 'neu' OR note != '')").rowcount
+            c.execute("DELETE FROM days")
+            log(f"Filter geändert: alle Tage werden neu eingelesen ({n} unmarkierte Ausschreibungen entfernt)")
+        if old.get("rate") not in (None, rate):
+            c.execute("DELETE FROM ratings")
+            log("Unternehmensprofil, Modell oder Kategorien geändert: alle Ausschreibungen werden neu bewertet")
+        c.execute("INSERT OR REPLACE INTO meta VALUES ('filter', ?)", (filt,))
+        c.execute("INSERT OR REPLACE INTO meta VALUES ('rate', ?)", (rate,))
 
 
 # ---------------------------------------------------------------------------

@@ -1,5 +1,10 @@
 # Änderungen
 
+## 0.15.2
+- Ausschreibungs-Radar: Einstellungen aus Formica wirken jetzt auch rückwirkend.
+  - Geänderte Kategorien, Mindestwert, „nur Bauleistungen“ oder Ausschlusswörter lesen den ganzen Zeitraum mit dem neuen Filter neu ein. Was nicht mehr passt, verschwindet; Ausschreibungen mit Status oder Notiz bleiben. Vorhandene Bewertungen bleiben erhalten.
+  - Ein geändertes Unternehmensprofil, Modell oder geänderte Kategorienamen lassen alle Ausschreibungen neu bewerten.
+
 ## 0.15.1
 - Ausschreibungs-Radar, geprüft mit den echten Exporten eines Tages (1.180 Bekanntmachungen):
   - Vertragsänderungen ohne Kennzeichnung blieben bisher drin, jetzt wie Zuschläge außen vor.
