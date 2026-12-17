@@ -1214,8 +1214,11 @@ async function loadSolutions() {
       <div class="opts"><button class="btn small" onclick="document.getElementById('rd-cats').insertAdjacentHTML('beforeend', RADAR_ROW({}))">Kategorie hinzufügen</button></div>
       <div class="opts"><span class="small muted">Auswahl</span>
         <span class="small muted">ab</span><input type="number" data-rd="min_value" min="0" step="10000" style="max-width:130px" value="${esc(String(st.min_value ?? 100000))}"><span class="small muted">€ (ohne Wertangabe: bleibt drin)</span>
+        <label class="small" title="Nur Bauleistungen: keine Planungs-, Reinigungs- oder Lieferaufträge"><input type="checkbox" data-rd="works_only"${st.works_only !== false ? " checked" : ""}> nur Bauleistungen</label>
         <span class="small muted">alle</span><input type="number" data-rd="interval_hours" min="1" max="168" style="max-width:70px" value="${esc(String(st.interval_hours ?? 6))}"><span class="small muted">Std. abrufen,</span>
         <input type="number" data-rd="days_back" min="1" max="90" style="max-width:70px" value="${esc(String(st.days_back ?? 14))}"><span class="small muted">Tage zurück beim ersten Abruf</span></div>
+      <div class="opts"><span class="small muted">Ausschließen</span>
+        <input type="text" data-rd="exclude" style="min-width:300px" placeholder="Wörter im Titel, z. B. Reinigung, Begrünung" value="${esc(st.exclude ?? "")}"></div>
       <div class="opts"><span class="small muted">Bewertung</span>
         <input type="text" data-rd="model" style="min-width:260px" placeholder="Modell (leer = ${esc(x.radar_model || "Modell von Hermes")})" value="${esc(st.model || "")}"></div>
       <textarea data-rd="profile" rows="5" style="width:100%" placeholder="Unternehmensprofil für die Bewertung: was Sie bauen, typische Auftragsgrößen, Stärken, was nicht passt (z. B. reine Tiefbau- oder Elektroarbeiten), bevorzugte Regionen">${esc(st.profile || "")}</textarea>
@@ -1361,7 +1364,7 @@ async function solDocuware() {
 let RADAR_ROW = null;
 async function solRadar() {
   const settings = {};
-  document.querySelectorAll("[data-rd]").forEach(e => { settings[e.dataset.rd] = e.value; });
+  document.querySelectorAll("[data-rd]").forEach(e => { settings[e.dataset.rd] = e.type === "checkbox" ? e.checked : e.value; });
   settings.categories = [...document.querySelectorAll("#rd-cats .rd-cat")].map(row => {
     const c = {};
     row.querySelectorAll("[data-rc]").forEach(e => { c[e.dataset.rc] = e.value; });

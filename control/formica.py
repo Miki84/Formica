@@ -525,6 +525,8 @@ RADAR_DEFAULTS = {
          "keywords": ["Generalunternehmer", "GU-Leistung", "Generalübernehmer", "schlüsselfertig"]},
     ],
     "min_value": 100000,     # notices without a value stay in (marked as unknown)
+    "works_only": True,      # construction works only: no planning services, cleaning, supplies
+    "exclude": "Reinigung, Begrünung",  # words in the title that drop a notice
     "profile": "",           # what the company builds and can take on: the model rates every notice against it
     "model": "",             # empty: the model of Hermes, else the chat's task model
     "interval_hours": 6, "days_back": 14,
@@ -2011,6 +2013,7 @@ def render_compose(cfg: dict) -> dict:
             "volumes": [str(HOME / "app" / "services" / "radar") + ":/app:ro", "radar_data:/data"],
             "environment": {"RADAR_BASE": "/radar", "RADAR_CONFIG": json.dumps({
                 "categories": rd.get("categories") or [], "min_value": rd.get("min_value") or 0,
+                "works_only": rd.get("works_only", True), "exclude": split_groups(rd.get("exclude") or ""),
                 "profile": rd.get("profile") or "", "interval_hours": rd.get("interval_hours") or 6,
                 "days_back": rd.get("days_back") or 14,
                 "view_groups": split_groups(rd.get("view_groups") or ""),
@@ -4991,7 +4994,9 @@ class Handler(BaseHTTPRequestHandler):
                         for k in ("profile", "model"):
                             if k in ds:
                                 st[k] = str(ds[k]).strip()[:6000]
-                        for k in ("view_groups", "edit_groups"):
+                        if "works_only" in ds:
+                            st["works_only"] = bool(ds["works_only"])
+                        for k in ("view_groups", "edit_groups", "exclude"):
                             if k in ds:
                                 st[k] = ", ".join(split_groups(str(ds[k])))
                     if sid == "docuware":

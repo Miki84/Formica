@@ -1,5 +1,12 @@
 # Änderungen
 
+## 0.15.1
+- Ausschreibungs-Radar, geprüft mit den echten Exporten eines Tages (1.180 Bekanntmachungen):
+  - Vertragsänderungen ohne Kennzeichnung blieben bisher drin, jetzt wie Zuschläge außen vor.
+  - Ort und Bundesland kommen vom Ausführungsort statt von der Adresse des Auftraggebers (die Vergabestelle sitzt oft woanders).
+  - Neu: **nur Bauleistungen** (vorbelegt). Damit fallen Planungs-, Reinigungs- und Lieferaufträge heraus, die nur wegen eines Suchworts passten.
+  - Neu: **Ausschließen**: Wörter im Titel, die eine Ausschreibung verwerfen (vorbelegt: Reinigung, Begrünung).
+
 ## 0.15.0
 - Neue Lösung **Ausschreibungs-Radar**: öffentliche Ausschreibungen aus ganz Deutschland, gefiltert und vom Sprachmodell bewertet, in einem eigenen Portal unter `/radar/`.
   - Quelle: Bekanntmachungsservice (oeffentlichevergabe.de, Datenservice Öffentlicher Einkauf). Er enthält alle deutschen Bekanntmachungen, national und EU-weit, als offene Daten ohne Anmeldung. Abruf je Veröffentlichungstag (OCDS), Fristen, Schätzwerte und Links zu den Vergabeunterlagen ergänzend aus den eForms-Daten.

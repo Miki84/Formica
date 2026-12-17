@@ -35,6 +35,8 @@ UA = f"Formica-Ausschreibungsradar/{VERSION} (+open data client)"
 CFG = json.loads(ENV("RADAR_CONFIG") or "{}")
 CATEGORIES = CFG.get("categories") or []
 MIN_VALUE = float(CFG.get("min_value") or 0)
+WORKS_ONLY = CFG.get("works_only", True)      # construction works only (no planning, cleaning, supplies)
+EXCLUDE = [str(k).strip().lower() for k in CFG.get("exclude") or [] if str(k).strip()]
 PROFILE = CFG.get("profile") or ""
 LLM = CFG.get("llm") or {}
 INTERVAL = float(CFG.get("interval_hours") or 6) * 3600
@@ -118,8 +120,9 @@ UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-
 
 def parse_release(rel: dict) -> dict | None:
     """One OCDS release -> our record (None for awards and other notices that are not calls)."""
+    # calls for tenders and prior information only: awards, and contract changes (no tag) are left out
     tags = rel.get("tag") or []
-    if tags and not any(t in ("tender", "tenderUpdate", "planning", "planningUpdate") for t in tags):
+    if not any(t in ("tender", "tenderUpdate", "planning", "planningUpdate") for t in tags):
         return None
     tender = rel.get("tender") or {}
     cpvs = []
@@ -128,19 +131,20 @@ def parse_release(rel: dict) -> dict | None:
             [first(it, "classification", "id")] + [a.get("id") for a in it.get("additionalClassifications") or []]]:
         if c and str(c)[:8] not in cpvs:
             cpvs.append(str(c)[:8])
+    # place: where the work is done (delivery address of the lots), else the buyer's address
     buyer, city, nuts = first(rel, "buyer", "name") or "", "", ""
+    for it in tender.get("items") or []:
+        for adr in [it.get("deliveryAddress") or {}] + list(it.get("deliveryAddresses") or []) + \
+                [x.get("address") or {} for x in it.get("deliveryLocations") or []]:
+            if adr.get("region") or adr.get("locality"):
+                city = city or adr.get("locality") or ""
+                nuts = nuts or adr.get("region") or adr.get("nutsCode") or ""
     for p in rel.get("parties") or []:
         if "buyer" in (p.get("roles") or []):
             buyer = buyer or p.get("name") or ""
             adr = p.get("address") or {}
-            city = adr.get("locality") or city
-            nuts = adr.get("region") or adr.get("nutsCode") or nuts
-    for it in tender.get("items") or []:
-        for adr in [it.get("deliveryAddress") or {}] + list(it.get("deliveryAddresses") or []):
-            city = city or adr.get("locality") or ""
-            nuts = adr.get("region") or adr.get("nutsCode") or nuts
-        for loc in it.get("deliveryLocations") or []:
-            nuts = first(loc, "address", "region") or nuts
+            if not city and not nuts:
+                city, nuts = adr.get("locality") or "", adr.get("region") or adr.get("nutsCode") or ""
     value = first(tender, "value", "amount")
     currency = first(tender, "value", "currency") or "EUR"
     if value is None:
@@ -176,6 +180,7 @@ def parse_release(rel: dict) -> dict | None:
         "published": (rel.get("date") or "")[:19],
         "procedure": (tender.get("procurementMethodDetails") or tender.get("procurementMethod") or "")[:200],
         "url": NOTICE_URL.format(nid=nid) if nid else "", "documents": docs[:10],
+        "main": tender.get("mainProcurementCategory") or "",
     }
 
 
@@ -214,6 +219,10 @@ def matches(rec: dict) -> list[str]:
     """Categories a notice falls into: a CPV code starting with one of the category's codes, or a keyword
     anywhere in title or description (also inside compound words: "Parkhaus" finds "Stahlparkhaus")."""
     text = (rec["title"] + " " + rec["description"]).lower()
+    if WORKS_ONLY and rec.get("main") != "works" and not any(c.startswith("45") for c in rec["cpvs"]):
+        return []
+    if any(k in rec["title"].lower() for k in EXCLUDE):
+        return []
     out = []
     for cat in CATEGORIES:
         cpv = [str(c).strip() for c in cat.get("cpv") or [] if str(c).strip()]
