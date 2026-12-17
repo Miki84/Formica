@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.17.1
+- Tiefenprüfung: `oeffentlichevergabe.de` (die Bekanntmachung selbst) ist für Hermes immer freigegeben. Der Auftrag an Hermes sagt jetzt ausdrücklich, dass er nur die Links der Ausschreibung nutzen soll und keine Suchmaschinen oder anderen Portale.
+
 ## 0.17.0
 - Ausschreibungs-Radar: **Tiefenprüfung durch Hermes**.
   - Im Portal „Hermes prüfen lassen“ (für Benutzer mit Schreibrecht): Der eigene Hermes des Benutzers holt die Angaben, lädt die Vergabeunterlagen von der Plattform, liest Leistungsverzeichnis und Baubeschreibung und schreibt eine Kurzanalyse: Projekt, Leistungsumfang (Stahlbau-Tonnage, Fassade, Lose), Termine, Anforderungen (Eignung, EN 1090, Sicherheiten, Vertragsstrafen), Risiken, Empfehlung, Quellen.

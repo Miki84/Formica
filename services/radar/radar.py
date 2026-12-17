@@ -358,7 +358,7 @@ def write_platforms() -> None:
     """Domains of the tender platforms the notices link to: Hermes' proxy lets it fetch the documents there."""
     if not EGRESS:
         return
-    hosts = set()
+    hosts = {"oeffentlichevergabe.de"}  # the notices themselves (detail page, documents of the notice)
     with db() as c:
         for (docs,) in c.execute("SELECT documents FROM notices"):
             for d in json.loads(docs or "[]"):
@@ -714,7 +714,7 @@ class Handler(BaseHTTPRequestHandler):
 DEFAULT_ANALYSIS = """Tiefenprüfung der Ausschreibung mit der id {id} im Ausschreibungs-Radar.
 
 1. Hole mit radar_details alle Angaben.
-2. Lade die Vergabeunterlagen über die Links (Bekanntmachung, Unterlagen, Vergabeplattform), z. B. mit curl oder Python im Arbeitsordner. Viele Plattformen bieten die Unterlagen ohne Anmeldung als ZIP an. Wenn eine Registrierung nötig ist, notiere das und arbeite mit der Bekanntmachung weiter.
+2. Lade die Vergabeunterlagen über die Links aus radar_details (Bekanntmachung, Unterlagen, Vergabeplattform), z. B. mit curl oder Python im Arbeitsordner. Nutze nur diese Links, keine Suchmaschinen und keine anderen Portale: nur die verlinkten Plattformen sind freigegeben. Viele Plattformen bieten die Unterlagen ohne Anmeldung als ZIP an. Wenn eine Registrierung nötig ist, notiere das und arbeite mit der Bekanntmachung weiter.
 3. Lies Leistungsverzeichnis, Baubeschreibung, Pläne und Vertragsbedingungen, soweit vorhanden.
 
 Schreibe dann eine Kurzanalyse auf Deutsch mit diesen Abschnitten:
