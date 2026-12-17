@@ -1,5 +1,9 @@
 # Änderungen
 
+## 0.19.0
+- Embeddings auf der **NVIDIA-GPU dieses Servers**: neue Option unter Einstellungen → Embeddings („Auf der NVIDIA-GPU dieses Servers rechnen“). Der Embeddings-Container läuft dann mit dem CUDA-Image von llama.cpp und lädt das ganze Modell auf die Grafikkarte. Gleiches Modell (bge-m3), die Dokumente müssen nicht neu indexiert werden.
+  - Formica prüft vor dem Übernehmen, ob Docker die GPU kennt (NVIDIA-Treiber und Container Toolkit), und sagt sonst, was fehlt.
+
 ## 0.18.1
 - Umfeld-Recherche liest jetzt auch **PDFs und Office-Dateien** (z. B. Ratsvorlagen, Beschlüsse, Haushaltspläne) über Docling, bis 30 MB je Datei. Dafür muss Docling in Formica eingeschaltet sein (Standard).
 

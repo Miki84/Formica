@@ -299,6 +299,7 @@ DEFAULTS = {
         "embedding_url": "",           # custom: OpenAI-compatible base URL (…/v1)
         "embedding_key": "",
         "embedding_model": "gpustack/bge-m3-GGUF:Q8_0",
+        "embedding_gpu": False,        # local: on an NVIDIA GPU of this server (driver + container toolkit)
         "chunk_size": 1000,
         "chunk_overlap": 150,
         "top_k": 8,
@@ -863,6 +864,10 @@ def validate(cfg: dict) -> list[str]:
         errs.append("Unbekannte Quelle für die Embeddings.")
     if r["embedding_source"] == "custom" and not r["embedding_url"]:
         errs.append("Bitte die Adresse des Embedding-Dienstes eintragen.")
+    if r["embedding_source"] == "local" and r.get("embedding_gpu") and not nvidia_runtime():
+        errs.append("Embeddings auf der GPU: Docker auf diesem Server kennt keine NVIDIA-GPU. Bitte NVIDIA-Treiber und "
+                    "NVIDIA Container Toolkit installieren (nvidia-ctk runtime configure --runtime=docker, Docker neu "
+                    "starten) oder die GPU-Option ausschalten.")
     used_ports = {int(g["http_port"]), 8095}
     if g["access"] in ("internal", "acme", "cert"):
         used_ports.add(int(g["https_port"]))
@@ -1955,13 +1960,16 @@ def render_compose(cfg: dict) -> dict:
         "embeddings": {
             # llama.cpp server, the same engine as MyrmidLM, with an OpenAI
             # compatible /v1/embeddings. The model is loaded from Hugging Face once.
-            "image": IMAGES["embeddings"],
+            "image": IMAGES["embeddings"] + ("-cuda" if r.get("embedding_gpu") else ""),
             "restart": "unless-stopped",
             "environment": {"LLAMA_CACHE": "/models"},
             "command": ["-hf", r["embedding_model"], "--embeddings", "--host", "0.0.0.0", "--port", "8080",
-                        "-c", "8192", "-b", "8192", "-ub", "8192"],
+                        "-c", "8192", "-b", "8192", "-ub", "8192",
+                        *(["-ngl", "999"] if r.get("embedding_gpu") else [])],
             "volumes": ["embeddings_models:/models"],
             "networks": ["formica"],
+            **({"deploy": {"resources": {"reservations": {"devices": [
+                {"driver": "nvidia", "count": "all", "capabilities": ["gpu"]}]}}}} if r.get("embedding_gpu") else {}),
         },
     }
     if not local_embed:
@@ -2282,6 +2290,12 @@ def render(cfg: dict) -> None:
 
 def compose_cmd(*args: str) -> list[str]:
     return ["docker", "compose", "-p", PROJECT, "-f", str(STACK / "compose.yaml"), *args]
+
+
+def nvidia_runtime() -> bool:
+    """Docker on this server can hand an NVIDIA GPU to containers (container toolkit installed)."""
+    code, out = run(["docker", "info", "--format", "{{json .Runtimes}}"], timeout=20)
+    return code == 0 and "nvidia" in out
 
 
 def run(cmd: list[str], timeout: int = 60) -> tuple[int, str]:

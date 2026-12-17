@@ -497,7 +497,7 @@
           <div><input type="number" id="rag.docling_workers" min="1" max="16"><div class="hint">Mehr Worker verarbeiten mehr Dateien gleichzeitig, brauchen aber mehr CPU und RAM.</div></div></div>
         <div class="row"><label class="lbl" for="rag.embedding_source">Embeddings</label>
           <div><select id="rag.embedding_source">
-              <option value="local">Auf diesem Server (Container, CPU)</option>
+              <option value="local">Auf diesem Server (Container)</option>
               <option value="backend">Über das Modell-Backend (MyrmidLM, GPU oder CPU im Cluster)</option>
               <option value="custom">Eigene Adresse (OpenAI-kompatibel)</option></select>
             <div class="hint">Wandelt Dokumente und Fragen in Vektoren um. Bei MyrmidLM vorher im Dashboard auf der Host-Karte „Embeddings: bge-m3“ einschalten.
@@ -509,6 +509,9 @@
           <div><input type="password" id="rag.embedding_key" autocomplete="off"></div></div>
         <div class="row emb-local"><label class="lbl" for="rag.embedding_model">Embedding-Modell</label>
           <div><input type="text" id="rag.embedding_model"><div class="hint">Hugging-Face-Repo im GGUF-Format für den Container auf diesem Server.</div></div></div>
+        <div class="row emb-local"><span class="lbl">GPU</span>
+          <div><label class="switch"><input type="checkbox" id="rag.embedding_gpu"> Auf der NVIDIA-GPU dieses Servers rechnen</label>
+            <div class="hint">Braucht NVIDIA-Treiber und das NVIDIA Container Toolkit auf diesem Server (bei einer VM: GPU durchgereicht). Gleiches Modell, die Dokumente müssen nicht neu indexiert werden.</div></div></div>
         <div class="row"><label class="lbl" for="rag.chunk_size">Chunk-Größe</label>
           <div><input type="number" id="rag.chunk_size"><div class="hint">Zeichen pro Abschnitt. 1000 ≈ ein bis zwei Absätze.</div></div></div>
         <div class="row"><label class="lbl" for="rag.chunk_overlap">Overlap</label><div><input type="number" id="rag.chunk_overlap"></div></div>
