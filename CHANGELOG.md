@@ -1,5 +1,12 @@
 # Änderungen
 
+## 0.21.0
+- Hermes-Karte: **„Trennung prüfen“**. Formica prüft technisch, was die Arbeitscontainer der Benutzer wirklich haben, statt sich auf das Verhalten des Modells zu verlassen:
+  - je Container die eingebundenen Ordner (nur der eigene Arbeitsordner erlaubt), Netzmodus, Speicher und CPU, ob er privilegiert läuft;
+  - ein Netztest aus Sicht eines Arbeitscontainers (gleiche Netzeinstellung): Internet direkt und über IPv6, der Hermes-Proxy mit einer freigegebenen und einer gesperrten Adresse, das Gateway des Servers, das Sprachmodell und DocuWare direkt, die Dienste von Formica (Datenbanken, Open WebUI, Bridge, Hindsight, Werkzeuge).
+  - Ergebnis mit „erwartet“ und „Ergebnis“ je Ziel, Auffälligkeiten oben; als JSON unter `stack/reports/` gespeichert und herunterladbar (z. B. als Nachweis).
+- Keys, Secrets, Passwörter und Tokens: unsichtbare Zeichen beim Speichern entfernen (Steuerzeichen und Escape-Folgen aus dem Terminal, geschützte und unsichtbare Leerzeichen, Zeilenumbrüche). Formica meldet, in welchem Feld es welche gab. Solche Zeichen kommen beim Kopieren gern mit und führen sonst zu rätselhaften 401-Fehlern.
+
 ## 0.20.0
 - Ausschreibungs-Radar: **Bauprojekte** aus Presse und Nachrichten, auch von privaten Bauherren und bevor etwas ausgeschrieben ist.
   - Quellen: Suchmuster (z. B. „Neubau Logistikhalle“, „Parkhaus geplant“, „neues Gewerbegebiet“, „Möbelhaus Neubau“) je gewählter Region über SearXNG (Nachrichten des letzten Monats), dazu beliebige RSS-Feeds (Regionalzeitungen, Wirtschaftsförderungen, IHK, Presseportal). Suchmuster, Feeds, Regionen (vorbelegt: Hessen, Thüringen, Nordrhein-Westfalen, Niedersachsen) und Abstand sind in der Radar-Karte einstellbar.

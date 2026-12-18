@@ -99,6 +99,7 @@
   .choice input { margin-top: 4px; }
   .switch { display: inline-flex; align-items: center; gap: 8px; padding-top: 6px; cursor: pointer; }
   .msg { padding: 10px 14px; border-radius: var(--radius-s); border: 1px solid var(--line); background: var(--surface-2); }
+  td.bad, .small.bad { color: var(--bad); }
   .msg.bad { border-color: var(--bad); } .msg.ok { border-color: var(--good); } .msg.warn { border-color: var(--warn); }
   .msg ul { margin: 6px 0 0; padding-left: 20px; }
   .center { min-height: 80vh; display: grid; place-items: center; }
@@ -694,7 +695,16 @@ async function api(path, body) {
   try { data = await r.json(); } catch (e) {}
   if (r.status === 401 && !path.startsWith("/api/state")) { show("login"); throw new Error("401"); }
   data._status = r.status;
+  if ((data.cleaned_secrets || []).length) {
+    notice(`Unsichtbare Zeichen entfernt in: ${data.cleaned_secrets.join(", ")}. Solche Zeichen kommen beim Kopieren aus Webseiten oder dem Terminal mit und führen sonst zu Anmeldefehlern.`);
+  }
   return data;
+}
+function notice(text) {
+  const d = document.createElement("div");
+  d.className = "msg warn"; d.textContent = text;
+  d.style.cssText = "position:fixed;right:18px;bottom:18px;max-width:420px;z-index:99;box-shadow:0 6px 24px rgba(0,0,0,.25)";
+  document.body.appendChild(d); setTimeout(() => d.remove(), 9000);
 }
 function msg(el, kind, text, list) {
   $(el).innerHTML = text ? `<div class="msg ${kind}">${esc(text)}${list && list.length ? "<ul>" + list.map(x => `<li>${esc(x)}</li>`).join("") + "</ul>" : ""}</div>` : "";
@@ -1134,7 +1144,8 @@ async function loadSolutions() {
         <input type="number" data-hm="sandbox_idle_hours" min="0" max="720" step="0.5" style="max-width:80px" value="${esc(String(st.sandbox_idle_hours ?? 2))}"><span class="small muted">h bis zum Anhalten (0 = nie)</span></div>
       <p class="hint hm-deploy">Mit <b>eigenem Arbeitscontainer je Benutzer</b> laufen Shell, Code und Dateiwerkzeuge von Hermes für jeden Benutzer in einem eigenen Container, in einem eigenen Docker-Dienst von Formica (nicht im Docker des Servers). Jeder sieht nur seinen Arbeitsordner, nicht den der anderen und nicht die Daten von Hermes; Internet wie unter Sicherheit eingestellt. Dann lässt sich „Terminal, Code, Dateien“ auch für alle Benutzer freigeben. Unbenutzte Container hält Formica an; beim nächsten Befehl starten sie wieder, Dateien und installierte Pakete bleiben.</p>
       <div class="hm-connect hm-peruser" style="margin-top:6px"><textarea data-hm="mapping" rows="3" style="width:100%;font-family:monospace;font-size:12px" placeholder="Zuordnung je Zeile: name@firma.de = profilname:API_SERVER_KEY des Profils">${esc(st.mapping || "")}</textarea></div>
-      <div class="opts"><button class="btn small" onclick="solHermes()">Speichern</button>${x.enabled && st.mode !== "connect" && st.users !== "shared" ? `<button class="btn small" onclick="hermesProfiles()">Benutzerprofile anzeigen</button>` : ""}</div>
+      <div class="opts"><button class="btn small" onclick="solHermes()">Speichern</button>${x.enabled && st.mode !== "connect" && st.users !== "shared" ? `<button class="btn small" onclick="hermesProfiles()">Benutzerprofile anzeigen</button>` : ""}${x.enabled && st.mode !== "connect" && st.sandbox === "container" ? `<button class="btn small" onclick="hermesIsolation()" title="Prüft technisch, was die Arbeitscontainer eingebunden haben und erreichen: nur der eigene Arbeitsordner, kein Firmennetz, Internet nur über den Proxy">Trennung prüfen</button>` : ""}</div>
+      <div id="hm-isolation"></div>
       <div id="hm-profiles"></div>
       <p class="hint" style="margin-top:6px">Im Chat erscheint „${esc(st.name || "Hermes")}“ als eigenes Modell. Bei „ein Profil je Benutzer“ legt Formica beim ersten Chat eines Benutzers ein eigenes Hermes-Profil an: eigenes Gedächtnis, eigene Skills und Sitzungen, eigener Schlüssel; Modell, Persönlichkeit (SOUL.md) und Skills kommen vom Standardprofil. Open WebUI schickt dazu bei jeder Anfrage eine signierte Benutzerkennung mit.<br>Bilder: Mit „wie ‚Bilder erzeugen‘ in Formica“ malt Hermes mit derselben Quelle wie Open WebUI (MyrmidLM, lokaler Bilddienst oder externe API); ist „Bilder erzeugen“ aus, hat Hermes keinen Bildgenerator. „Eigene Einstellung“ lässt Hermes’ eigene Wahl unangetastet (<code>hermes tools</code> → Image Generation). Erzeugte Bilder und Dateien erscheinen direkt im Chat. Mit „Dokumentvorschau“ (Gotenberg mit LibreOffice, ca. 1,5 GB) haben Word-, Excel- und PowerPoint-Dateien zusätzlich „ansehen“: sie öffnen als PDF im Browser; HTML-Seiten von Hermes öffnen abgeschottet im Browser. Wichtig: Hermes-Profile trennen kein Dateisystem. Darum bekommen Benutzer ohne Freigabe kein Terminal, keine Code-Ausführung und keinen Dateizugriff. Beim Verbinden eines vorhandenen Hermes müssen die Profile dort existieren (je Profil ein eigener API_SERVER_KEY in dessen .env).</p>` : "";
     const hindsight = x.id === "hindsight" ? `<div class="opts"><span class="small muted">Hindsight</span>
@@ -1452,6 +1463,28 @@ async function hermesProfiles() {
   const crow = (c.connections || []).map((x) => `<tr><td>${esc(names[x.service] || x.service)}</td><td>${esc(x.email || "")}</td><td><code>${esc(x.profile)}</code></td><td>${when(x.since)}</td><td>${when(x.renewed)}</td><td><button class="btn small" onclick="hermesDisconnect('${esc(x.service)}','${esc(x.profile)}')">Trennen</button></td></tr>`).join("");
   box.insertAdjacentHTML("beforeend", `<p class="small" style="margin:12px 0 0"><b>Verbindungen von Hermes</b> (DocuWare, Microsoft 365)</p>` +
     (c.error ? `<p class="small bad">${esc(c.error)}</p>` : crow ? `<table class="req" style="margin-top:6px"><tr><th>Dienst</th><th>verbunden von</th><th>Hermes-Profil</th><th>seit</th><th>zuletzt erneuert</th><th></th></tr>${crow}</table><p class="hint">„Trennen“ löscht den Zugang in der Bridge; der Benutzer kann sich über den Link von Hermes neu verbinden. Ganz sperren: die App für Hermes in DocuWare bzw. Entra deaktivieren.</p>` : '<p class="muted small">Noch niemand verbunden: Hermes schickt jedem Benutzer beim ersten DocuWare- oder Microsoft-365-Wunsch einen Anmeldelink.</p>'));
+}
+let ISO = null;
+async function hermesIsolation() {
+  const box = $("hm-isolation"); box.innerHTML = '<p class="muted small">Prüfe Arbeitscontainer und Netz (bis zu einer Minute) …</p>';
+  const r = await api("/api/hermes-isolation");
+  if (r.error) { box.innerHTML = `<p class="small bad">${esc(r.error)}</p>`; return; }
+  ISO = r;
+  const st = { ok: "✓", hinweis: "Hinweis", problem: "✗" };
+  const cont = (r.containers || []).map((c) => `<tr><td><code>${esc(c.profile)}</code></td><td>${c.running ? "läuft" : "gestoppt"}</td><td>${c.mounts.map((m) => `${esc(m.source)} → <b>${esc(m.dest)}</b>${m.rw ? "" : " (nur lesen)"}`).join("<br>") || "keine"}</td><td>${esc(c.network)}</td><td>${c.memory_mb ? c.memory_mb + " MB" : "–"} · ${c.cpus || "–"} CPU</td><td class="${c.ok ? "" : "bad"}">${c.ok ? "✓" : "✗"}</td></tr>`).join("");
+  const net = (r.network || []).map((n) => `<tr><td>${esc(n.name)}</td><td>${esc(n.expected)}</td><td>${esc(n.result)}</td><td class="${n.state === "problem" ? "bad" : ""}">${st[n.state] || n.state}</td></tr>`).join("");
+  box.innerHTML = `<div class="msg ${r.ok ? "ok" : "warn"}" style="margin-top:8px">${r.ok ? "Trennung in Ordnung: jeder Arbeitscontainer sieht nur den eigenen Arbeitsordner, das Netz verhält sich wie eingestellt." : "Auffälligkeiten:"}${(r.problems || []).length ? "<ul>" + r.problems.map((p) => `<li>${esc(p)}</li>`).join("") + "</ul>" : ""}</div>
+    <p class="small" style="margin:10px 0 0"><b>Arbeitscontainer</b> (${(r.containers || []).length})</p>
+    ${cont ? `<table class="req" style="margin-top:6px"><tr><th>Profil</th><th>Stand</th><th>eingebunden</th><th>Netz</th><th>Grenzen</th><th></th></tr>${cont}</table>` : '<p class="muted small">Noch keine Arbeitscontainer: sie entstehen beim ersten Befehl, den Hermes für einen Benutzer ausführt.</p>'}
+    <p class="small" style="margin:10px 0 0"><b>Netz aus Sicht eines Arbeitscontainers</b> (Einstellung: ${esc(r.net === "packages" ? "nur Pakete und Freigaben" : r.net === "none" ? "kein Internet" : "alles")})</p>
+    <table class="req" style="margin-top:6px"><tr><th>Ziel</th><th>erwartet</th><th>Ergebnis</th><th></th></tr>${net}</table>
+    <p class="hint">Geprüft am ${new Date(r.time).toLocaleString("de-DE")}, gespeichert unter <code>stack/reports/</code>. Nur IPv4-Ziele im Firmennetz werden geprüft: Gateway des Servers, Sprachmodell, DocuWare und die Dienste von Formica. „Hinweis“: erreichbar, antwortet aber nur mit Schlüssel. <a href="#" onclick="isoDownload();return false">Bericht herunterladen</a></p>`;
+}
+function isoDownload() {
+  if (!ISO) return;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([JSON.stringify(ISO, null, 1)], { type: "application/json" }));
+  a.download = `hermes-trennung-${ISO.time.replace(/:/g, "")}.json`; a.click();
 }
 async function hermesDisconnect(service, profile) {
   if (!confirm(`Verbindung ${service} von ${profile} trennen?`)) return;

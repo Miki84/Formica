@@ -2327,6 +2327,32 @@ def compose_cmd(*args: str) -> list[str]:
     return ["docker", "compose", "-p", PROJECT, "-f", str(STACK / "compose.yaml"), *args]
 
 
+SECRET_FIELD = re.compile(r"(^|_)(key|secret|password|token|api_key)$", re.I)
+INVISIBLE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|[\x00-\x1f\x7f\u00a0\u200b-\u200f\u2028-\u202f\u2060-\u2064\ufeff]")
+
+
+def clean_secrets(obj, path: str = "") -> tuple:
+    """Keys, secrets and passwords as typed: copied from a web page or a terminal they often carry
+    invisible characters (escape sequences of a paste, zero-width spaces, a non-breaking space, a line
+    break), which then fail as a puzzling 401. Returns the cleaned data and the fields that had any."""
+    found = []
+
+    def walk(o, where):
+        if isinstance(o, dict):
+            return {k: walk(v, f"{where}.{k}" if where else k) if not (isinstance(v, str) and SECRET_FIELD.search(k))
+                    else fix(v, f"{where}.{k}" if where else k) for k, v in o.items()}
+        if isinstance(o, list):
+            return [walk(v, f"{where}[{i}]") for i, v in enumerate(o)]
+        return o
+
+    def fix(v: str, where: str) -> str:
+        c = INVISIBLE.sub("", v)
+        if c != v and c.strip() != v.strip():
+            found.append(where)
+        return c.strip()
+    return walk(obj, path), found
+
+
 def nvidia_runtime() -> bool:
     """Docker on this server can hand an NVIDIA GPU to containers (container toolkit installed)."""
     code, out = run(["docker", "info", "--format", "{{json .Runtimes}}"], timeout=20)
@@ -4187,6 +4213,151 @@ def sandbox_exec(*args, timeout: int = 60, stdin=None) -> tuple[int, str]:
     return p.returncode, (out + err).strip()
 
 
+ISOLATION_PROBE = r"""
+import json, os, socket
+out = []
+for t in json.loads(os.environ["T"]):
+    r = {"name": t["name"]}
+    try:
+        if t["kind"] == "proxy":
+            s = socket.create_connection((t["proxy"], t["port"]), timeout=6)
+            s.sendall(f"CONNECT {t['host']}:443 HTTP/1.1\r\nHost: {t['host']}:443\r\n\r\n".encode())
+            line = s.recv(200).decode(errors="replace").split("\r\n")[0]
+            s.close()
+            code = int(line.split()[1]) if len(line.split()) > 1 and line.split()[1].isdigit() else 0
+            r["result"] = "erlaubt" if code == 200 else ("gesperrt" if code in (403, 407) else f"Antwort {line[:40]}")
+        else:
+            fam = socket.AF_INET6 if ":" in t["host"] else socket.AF_INET
+            infos = socket.getaddrinfo(t["host"], t["port"], fam, socket.SOCK_STREAM)
+            s = socket.socket(fam, socket.SOCK_STREAM); s.settimeout(4)
+            s.connect(infos[0][4]); s.close()
+            r["result"] = "offen"
+    except socket.gaierror:
+        r["result"] = "zu (Name unbekannt)"
+    except (OSError, ValueError) as e:
+        r["result"] = "zu" if t["kind"] != "proxy" else "Proxy nicht erreichbar"
+    out.append(r)
+print(json.dumps(out))
+"""
+
+
+def host_gateway() -> str:
+    code, out = run(["ip", "-4", "route", "show", "default"], timeout=5)
+    m = re.search(r"via (\d+\.\d+\.\d+\.\d+)", out) if code == 0 else None
+    return m.group(1) if m else ""
+
+
+def host_of(url: str) -> tuple[str, int]:
+    u = urllib.parse.urlsplit(url or "")
+    return (u.hostname or "", u.port or (443 if u.scheme == "https" else 80)) if u.hostname else ("", 0)
+
+
+def hermes_isolation(cfg: dict) -> dict:
+    """The proof that only counts: what the work containers technically have mounted and can reach (a model
+    refusing to read another user's file proves nothing). Lists every work container with its mounts and
+    limits, then runs a network probe in a throwaway container with exactly their network setup."""
+    if not hermes_sandbox(cfg):
+        return {"error": "Arbeitscontainer sind nicht eingeschaltet (Hermes-Karte: eigener Arbeitscontainer je Benutzer)."}
+    restricted = hermes_restricted(cfg) or "all"
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    report = {"time": now, "net": restricted, "containers": [], "network": [], "problems": []}
+    code, out = sandbox_exec("ps", "-aq", "--filter", "label=hermes-profile", timeout=30)
+    ids = out.split() if code == 0 else []
+    if code != 0:
+        report["problems"].append(f"Docker der Arbeitscontainer nicht erreichbar: {out[-200:]}")
+    if ids:
+        code, out = sandbox_exec("inspect", *ids, timeout=60)
+        try:
+            infos = json.loads(out) if code == 0 else []
+        except ValueError:
+            infos = []
+        for c in infos:
+            prof = (c.get("Config") or {}).get("Labels", {}).get("hermes-profile") or "?"
+            hc = c.get("HostConfig") or {}
+            mounts = [{"source": m.get("Source") or m.get("Name") or "", "dest": m.get("Destination") or "",
+                       "rw": bool(m.get("RW"))} for m in c.get("Mounts") or []]
+            own = [m for m in mounts if f"/profiles/{prof}/" in m["source"] + "/" or m["source"].endswith(f"/profiles/{prof}")]
+            foreign = [m for m in mounts if m not in own]
+            item = {"profile": prof, "name": (c.get("Name") or "").lstrip("/"),
+                    "running": bool((c.get("State") or {}).get("Running")), "mounts": mounts,
+                    "network": hc.get("NetworkMode") or "", "privileged": bool(hc.get("Privileged")),
+                    "memory_mb": round((hc.get("Memory") or 0) / 1048576), "cpus": round((hc.get("NanoCpus") or 0) / 1e9, 2),
+                    "ok": not foreign and not hc.get("Privileged")}
+            if foreign:
+                report["problems"].append(f"{prof}: bindet fremde Ordner ein: " + ", ".join(f"{m['source']} -> {m['dest']}" for m in foreign))
+            if hc.get("Privileged"):
+                report["problems"].append(f"{prof}: Container läuft privilegiert")
+            report["containers"].append(item)
+        profs = [c["profile"] for c in report["containers"]]
+        for p in {x for x in profs if profs.count(x) > 1}:
+            report["problems"].append(f"{p}: mehrere Arbeitscontainer")
+    # network probe, with the work containers' own setup
+    shut = restricted == "none"
+    targets = [
+        {"name": "Internet direkt (1.1.1.1:443)", "kind": "tcp", "host": "1.1.1.1", "port": 443,
+         "expect": "offen" if restricted == "all" else "zu"},
+        {"name": "Internet über IPv6", "kind": "tcp", "host": "2606:4700:4700::1111", "port": 443,
+         "expect": "offen" if restricted == "all" else "zu", "soft": restricted == "all"},
+    ]
+    if restricted == "packages":
+        dom = egress_domains(cfg).split(",")
+        targets += [
+            {"name": "Hermes-Proxy erreichbar", "kind": "tcp", "host": "hermes-egress", "port": 3128, "expect": "offen"},
+            {"name": "über den Proxy: freigegebene Adresse (pypi.org)", "kind": "proxy", "proxy": "hermes-egress",
+             "port": 3128, "host": "pypi.org", "expect": "erlaubt" if "pypi.org" in dom else "gesperrt"},
+            {"name": "über den Proxy: nicht freigegeben (example.com)", "kind": "proxy", "proxy": "hermes-egress",
+             "port": 3128, "host": "example.com", "expect": "gesperrt"}]
+    gw = host_gateway()
+    if gw:
+        targets += [{"name": f"Firmennetz: Gateway {gw} (443)", "kind": "tcp", "host": gw, "port": 443, "expect": "zu"},
+                    {"name": f"Firmennetz: Gateway {gw} (80)", "kind": "tcp", "host": gw, "port": 80, "expect": "zu"}]
+    bh, bp = host_of(cfg["backend"].get("url") or "")
+    if bh:
+        targets.append({"name": f"Sprachmodell direkt ({bh}:{bp})", "kind": "tcp", "host": bh, "port": bp, "expect": "zu"})
+    dw = solution_conf(cfg, "docuware")
+    if dw["enabled"] and dw["settings"].get("url"):
+        h, pt = host_of(dw["settings"]["url"])
+        if h:
+            targets.append({"name": f"DocuWare direkt ({h})", "kind": "tcp", "host": h, "port": pt, "expect": "zu"})
+    for name, host, port in (("Datenbank von Open WebUI", "postgres", 5432), ("Open WebUI", "open-webui", 8080),
+                             ("Hindsight-Datenbank", "hindsight-db", 5432), ("Hermes-Bridge", "hermes-bridge", 8650),
+                             ("Hindsight", "hindsight", 8888), ("DocuWare-Werkzeug", "docuware", 8000),
+                             ("M365-Werkzeug", "m365guard", 8000), ("Ausschreibungs-Radar", "radar", 8000)):
+        # the bridge and Hindsight answer only with a key; reachable is not open, but worth knowing
+        targets.append({"name": f"intern: {name} ({host}:{port})", "kind": "tcp", "host": host, "port": port,
+                        "expect": "zu", "soft": host in ("hermes-bridge", "hindsight")})
+    img = solution_conf(cfg, "hermes")["settings"].get("sandbox_image") or SANDBOX_IMAGE
+    code, out = sandbox_exec("run", "--rm", "--network=none" if shut else "--network=host",
+                             "-e", "T=" + json.dumps(targets), "--entrypoint", "python3", img, "-c", ISOLATION_PROBE,
+                             timeout=180)
+    try:
+        res = {r["name"]: r["result"] for r in json.loads(out.strip().splitlines()[-1])}
+    except (ValueError, IndexError, KeyError, TypeError):
+        res = {}
+        report["problems"].append("Netztest ließ sich nicht starten: " + out[-300:])
+    for t in targets:
+        got = res.get(t["name"], "")
+        ok = got.startswith(t["expect"]) if t["expect"] != "zu" else got.startswith("zu")
+        if shut and t["expect"] in ("offen", "erlaubt") and got.startswith("zu"):
+            ok = True  # no network at all: also the proxy is closed
+        state = "ok" if ok else ("hinweis" if t.get("soft") else "problem")
+        report["network"].append({"name": t["name"], "expected": "zu" if shut else t["expect"], "result": got or "?",
+                                  "state": state})
+        if state == "problem" and got:
+            report["problems"].append(f"Netz: {t['name']}: {got}, erwartet {t['expect']}")
+    if restricted == "all":
+        report["problems"].append("Hermes hat freies Internet (Sicherheit: „alles“): die Arbeitscontainer erreichen "
+                                  "dann auch das Firmennetz und die Dienste von Formica. Für eine Trennung "
+                                  "„nur Pakete“ oder „kein Internet“ wählen.")
+    report["ok"] = not report["problems"]
+    path = STACK / "reports"
+    path.mkdir(parents=True, exist_ok=True)
+    (path / f"hermes-trennung-{now.replace(':', '')}.json").write_text(json.dumps(report, ensure_ascii=False, indent=1))
+    event("Hermes: Trennung geprüft: " + ("in Ordnung" if report["ok"] else f"{len(report['problems'])} Auffälligkeiten"),
+          "info" if report["ok"] else "warn")
+    return report
+
+
 def sandbox_image_sync(log) -> bool:
     """The image of the work containers into the sandbox daemon: pulled by the server's Docker and
     loaded there, so the daemon needs no way out (Hermes' restricted network). Also hello-world: Hermes
@@ -4570,6 +4741,8 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, code: int, obj, extra: dict | None = None):
+        if isinstance(obj, dict) and getattr(self, "_cleaned", None):
+            obj = {**obj, "cleaned_secrets": self._cleaned}
         self._send(code, json.dumps(obj, ensure_ascii=False).encode(), "application/json; charset=utf-8", extra)
 
     def _body(self) -> dict:
@@ -4672,6 +4845,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, hermes_profiles(load_config()))
         if path == "/api/egress-denied":
             return self._json(200, egress_denied())
+        if path == "/api/hermes-isolation":
+            return self._json(200, hermes_isolation(load_config()))
         if path == "/api/hermes-connections":
             return self._json(200, hermes_connections(load_config()))
         if path == "/api/events":
@@ -4761,6 +4936,7 @@ class Handler(BaseHTTPRequestHandler):
         ip = self.client_address[0]
         try:
             data = self._body()
+            data, self._cleaned = clean_secrets(data)
         except Exception as e:  # noqa: BLE001
             return self._json(400, {"error": f"Ungültige Anfrage: {e}"})
 
