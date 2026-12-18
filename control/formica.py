@@ -622,7 +622,8 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 "files": {"keep_days": 7},
                 "images": {"mode": "backend", "api": "openai", "model": "sd15", "size": "", "url": "", "key": "",
                            "ext_model": "", "workflow": "", "nodes": "", "backend_info": {}},
-                "hermes": {"images": "formica", "preview": True, "mode": "deploy", "users": "per_user", "model": "", "context": "", "name": "Hermes",
+                # agent_api: Hermes as an MCP tool for Claude Code, OpenCode & co. (personal Open WebUI key)
+                "hermes": {"agent_api": False, "agent_groups": "", "images": "formica", "preview": True, "mode": "deploy", "users": "per_user", "model": "", "context": "", "name": "Hermes",
                            "terminal": "admins", "url": "", "key": "", "mapping": "", "fallback": "deny",
                            # off = shell/code/files run in the Hermes container (only for trusted users);
                            # container = one work container per user in Formica's own Docker daemon
@@ -1246,6 +1247,9 @@ def render_caddyfile(cfg: dict) -> str:
         # files Hermes made (pictures, documents): the bridge serves them under signed links
         handles.append("handle /formica-hermes/media/* {\n\t\turi strip_prefix /formica-hermes\n"
                        "\t\treverse_proxy hermes-bridge:8650\n\t}")
+        if hermes_agent_api(cfg):  # Hermes for Claude Code, OpenCode & co. (sign-in: Open WebUI key)
+            handles.append("handle /formica-hermes/mcp {\n\t\trewrite * /agent/mcp\n"
+                           "\t\treverse_proxy hermes-bridge:8650 {\n\t\t\tflush_interval -1\n\t\t}\n\t}")
         if hermes_connect(cfg):  # users' sign-in for Hermes' own DocuWare / Microsoft 365 connection
             handles.append("handle /formica-hermes/oauth/* {\n\t\turi strip_prefix /formica-hermes\n"
                            "\t\treverse_proxy hermes-bridge:8650\n\t}")
@@ -1464,6 +1468,18 @@ def egress_domains(cfg: dict) -> str:
     return ",".join([*TERMINAL_PACKAGE_DOMAINS.split(","), *extra])
 
 
+def hermes_agent_api(cfg: dict) -> bool:
+    """Hermes as an MCP tool for other agents (Claude Code, OpenCode), only with Formica's own per-user Hermes."""
+    hm = solution_conf(cfg, "hermes")
+    st = hm["settings"]
+    return bool(hm["enabled"] and st.get("mode", "deploy") == "deploy" and st.get("users", "per_user") == "per_user"
+                and st.get("agent_api"))
+
+
+def hermes_agent_url(cfg: dict) -> str:
+    return webui_url(cfg).rstrip("/") + "/formica-hermes/mcp"
+
+
 def hermes_sandbox(cfg: dict) -> bool:
     """One work container per Hermes user (own Docker daemon), only with Formica's own Hermes."""
     hm = solution_conf(cfg, "hermes")
@@ -1505,7 +1521,9 @@ def hermes_services(cfg: dict, active: list) -> dict:
     hs = solution_conf(cfg, "hermes")["settings"]
     deploy = hs.get("mode") != "connect"
     bridge_dir = str(HOME / "app" / "services" / "hermes-bridge")
-    env = {"HB_MODE": "deploy" if deploy else "connect", "HB_KEY": s["hermes_bridge_key"],
+    env = {**({"HB_AGENT_API": "1", "HB_AGENT_GROUPS": ",".join(split_groups(hs.get("agent_groups") or "")),
+               "HB_PUBLIC_URL": webui_url(cfg).rstrip("/")} if hermes_agent_api(cfg) else {}),
+           "HB_MODE": "deploy" if deploy else "connect", "HB_KEY": s["hermes_bridge_key"],
            "HB_JWT_SECRET": s["hermes_jwt"], "HB_MODEL_NAME": hs.get("name") or "Hermes",
            "HB_USERS": hs.get("users") or "per_user", "HB_TERMINAL": hs.get("terminal") or "admins",
            "HB_LLM_URL": b["url"], "HB_LLM_KEY": b["key"] or "none", "HB_LLM_MODEL": hermes_model(cfg),
@@ -1788,6 +1806,11 @@ def render_compose(cfg: dict) -> dict:
                           "OPENAI_API_KEYS": f"{b['key'] or 'none'};{s['hermes_bridge_key']}",
                           "ENABLE_FORWARD_USER_INFO_HEADERS": "true",
                           "FORWARD_USER_INFO_HEADER_JWT_SECRET": s["hermes_jwt"]})
+        if hermes_agent_api(cfg):
+            # personal API keys only as a sign-in for the Hermes access: they open nothing but "who am I"
+            webui_env.update({"ENABLE_API_KEYS": "true", "USER_PERMISSIONS_FEATURES_API_KEYS": "true",
+                              "ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS": "true",
+                              "API_KEYS_ALLOWED_ENDPOINTS": "/api/v1/auths,/api/v1/groups"})
     if "searxng" in active:
         webui_env.update({"ENABLE_WEB_SEARCH": "true", "WEB_SEARCH_ENGINE": "searxng",
                           "SEARXNG_QUERY_URL": "http://searxng:8080/search?q=<query>",
@@ -3626,6 +3649,7 @@ def solutions_status(cfg: dict) -> list[dict]:
                     "url": webui_url(cfg) if cat["id"] == "chat" else webui_url(cfg).rstrip("/") + "/radar/"
                     if cat["id"] == "radar" else (route_url(cfg, rt) if rt else None),
                     **({"radar_model": radar_model(cfg)} if cat["id"] == "radar" else {}),
+                    **({"agent_url": hermes_agent_url(cfg)} if cat["id"] == "hermes" else {}),
                     **({"ui_key": cfg["secrets"]["hindsight_ui"]} if cat["id"] == "hindsight" else {}),
                     **({"m365": {"redirect": m365_redirect(cfg), "public": webui_url(cfg) + M365_PATH,
                                  "permissions": sorted({p for a in m365_areas(cfg) for p in M365_PERMISSIONS[a]}),
@@ -5239,6 +5263,10 @@ class Handler(BaseHTTPRequestHandler):
                         for k in ("model", "name", "url", "mapping"):
                             if k in ds:
                                 st[k] = str(ds[k]).strip()
+                        if "agent_api" in ds:
+                            st["agent_api"] = ds["agent_api"] in (True, "on", "true", "1")
+                        if "agent_groups" in ds:
+                            st["agent_groups"] = ", ".join(split_groups(str(ds["agent_groups"])))
                         if "context" in ds:
                             v = str(ds["context"]).strip()
                             if v and not v.isdigit():

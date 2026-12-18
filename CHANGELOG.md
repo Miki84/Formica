@@ -1,5 +1,12 @@
 # Änderungen
 
+## 0.22.0
+- **Hermes für Claude Code, OpenCode und andere MCP-Programme** (Hermes-Karte, „Für andere Programme“, abschaltbar, für gewählte Gruppen):
+  - MCP-Adresse `https://<Chat-Adresse>/formica-hermes/mcp` mit den Werkzeugen `hermes_fragen` (Auftrag an den eigenen Hermes; dauert er länger als knapp eine Minute, kommt eine Auftragsnummer), `hermes_ergebnis` und `hermes_neues_gespraech`. Hermes behält den Verlauf je Benutzer.
+  - Anmeldung mit dem persönlichen API-Schlüssel aus Open WebUI (nach der üblichen Anmeldung mit Microsoft 365). Die Bridge fragt Open WebUI, wem der Schlüssel gehört und in welchen Gruppen er ist, und arbeitet mit dessen eigenem Hermes-Profil, seinen Verbindungen und seinem Gedächtnis.
+  - Formica schaltet dafür die API-Schlüssel in Open WebUI frei, erlaubt ihnen aber nur „wer bin ich“ (`/api/v1/auths`, `/api/v1/groups`): Mit einem solchen Schlüssel lässt sich sonst nichts in Open WebUI tun.
+  - Dateien, die Hermes erzeugt, kommen als vollständige Links zurück.
+
 ## 0.21.0
 - Hermes-Karte: **„Trennung prüfen“**. Formica prüft technisch, was die Arbeitscontainer der Benutzer wirklich haben, statt sich auf das Verhalten des Modells zu verlassen:
   - je Container die eingebundenen Ordner (nur der eigene Arbeitsordner erlaubt), Netzmodus, Speicher und CPU, ob er privilegiert läuft;

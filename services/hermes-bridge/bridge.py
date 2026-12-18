@@ -48,6 +48,10 @@ import importlib.util
 _spec = importlib.util.spec_from_file_location("connectors", Path(__file__).with_name("connectors.py"))
 conn = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(conn)
+# Hermes as a tool for other agents (Claude Code, OpenCode): agentapi.py, sign-in with an Open WebUI key
+_spec = importlib.util.spec_from_file_location("agentapi", Path(__file__).with_name("agentapi.py"))
+agentapi = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(agentapi)
 
 ENV = os.environ.get
 HOME = Path(ENV("HERMES_HOME") or "/opt/data")
@@ -391,6 +395,7 @@ def uid_of_profile(profile: str) -> str | None:
 
 
 conn.uid_of_profile = uid_of_profile
+agentapi.B = sys.modules[__name__]
 
 
 def profile_for(user: dict) -> tuple[str, str]:
@@ -828,6 +833,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0].rstrip("/")
         if path.startswith("/mcp/"):
             return conn.handle_mcp(self, path[5:], "DELETE")
+        if path == "/agent/mcp":
+            return agentapi.handle(self, "DELETE")
         self._err(404, "not found")
 
     def do_GET(self):
@@ -838,6 +845,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._oauth(path)
         if path.startswith("/mcp/"):
             return conn.handle_mcp(self, path[5:], "GET")
+        if path == "/agent/mcp":
+            return agentapi.handle(self, "GET")
         if path.startswith("/media/"):
             return self._media(path, view="view=1" in self.path.partition("?")[2].split("&"))
         if not self._auth():
@@ -893,6 +902,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?", 1)[0].rstrip("/")
         if path.startswith("/mcp/"):  # Hermes profiles, with their own key
             return conn.handle_mcp(self, path[5:], "POST")
+        if path == "/agent/mcp":  # other agents, with the user's Open WebUI key
+            return agentapi.handle(self, "POST")
         if not self._auth():
             return self._err(401, "invalid api key")
         if path not in ("/v1/chat/completions", "/chat/completions"):
