@@ -1371,7 +1371,9 @@ def hindsight_services(cfg: dict) -> dict:
                 "HINDSIGHT_API_LLM_MAX_CONCURRENT": str(hs_parallel(st)),
                 "HINDSIGHT_API_RETAIN_LLM_MAX_CONCURRENT": str(max(1, hs_parallel(st) // 2)),
                 "HINDSIGHT_API_CONSOLIDATION_LLM_MAX_CONCURRENT": "1",
-                "HINDSIGHT_API_LLM_TIMEOUT": "300"},
+                "HINDSIGHT_API_LLM_TIMEOUT": "300",
+                # extracting facts and consolidating is routine work: long thinking only costs time
+                "HINDSIGHT_API_LLM_REASONING_EFFORT": "low"},
             "volumes": ["hindsight_cache:/home/hindsight/.cache"], "networks": ["formica"]},
     }
 

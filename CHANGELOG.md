@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.22.1
+- Hindsight: Denkaufwand des Sprachmodells auf „niedrig“ (`HINDSIGHT_API_LLM_REASONING_EFFORT=low`). Fakten herausziehen und Zusammenfassen sind Routinearbeit; langes Nachdenken kostet dort nur Zeit.
+
 ## 0.22.0
 - **Hermes für Claude Code, OpenCode und andere MCP-Programme** (Hermes-Karte, „Für andere Programme“, abschaltbar, für gewählte Gruppen):
   - MCP-Adresse `https://<Chat-Adresse>/formica-hermes/mcp` mit den Werkzeugen `hermes_fragen` (Auftrag an den eigenen Hermes; dauert er länger als knapp eine Minute, kommt eine Auftragsnummer), `hermes_ergebnis` und `hermes_neues_gespraech`. Hermes behält den Verlauf je Benutzer.
