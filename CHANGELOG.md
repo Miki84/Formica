@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.23.0
+- **Whisper über das Modell-Backend:** Die Lösung „Whisper“ hat eine Quelle: „Container hier“ (wie bisher, speaches auf der CPU dieser VM) oder „über das Modell-Backend“. Dann nutzt Open WebUI die Spracherkennung des Backends (`/v1/audio/transcriptions`, OpenAI-Schnittstelle) mit dessen Adresse und Key, der Whisper-Container entfällt. Mit MyrmidLM ab 2.29.0 läuft Whisper so auf einer GPU eines Hosts; Modell und Gerät wählt man dort auf der Host-Karte unter „Spracherkennung“.
+
 ## 0.22.1
 - Hindsight: Denkaufwand des Sprachmodells auf „niedrig“ (`HINDSIGHT_API_LLM_REASONING_EFFORT=low`). Fakten herausziehen und Zusammenfassen sind Routinearbeit; langes Nachdenken kostet dort nur Zeit.
 

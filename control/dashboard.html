@@ -1093,9 +1093,16 @@ async function loadSolutions() {
         <input type="number" data-rp="${x.id}" value="${rt.port || ""}" placeholder="Port" style="max-width:110px">
         <input type="text" data-rs="${x.id}" value="${esc(rt.sub || "")}" placeholder="Subdomain" style="max-width:150px">
         <button class="btn small" onclick="solRouting('${x.id}')">Speichern</button></div>` : "";
-    const whisper = x.id === "whisper" ? `<div class="opts"><span class="small muted">Modell</span>
-        <select data-wm="${x.id}">${[...new Set([...WMODELS, x.settings.model])].map((m) => `<option${m === x.settings.model ? " selected" : ""}>${esc(m)}</option>`).join("")}</select>
-        <button class="btn small" onclick="solWhisper()">Speichern</button><span class="hint">small: schnell auf der CPU · medium: besser für Deutsch · large-v3-turbo: am besten, braucht viel RAM/CPU</span></div>` : "";
+    const wsrc = (x.settings || {}).source || "local";
+    const whisper = x.id === "whisper" ? `<div class="opts"><span class="small muted">Quelle</span>
+        <select data-wsrc onchange="for (const [q, v] of [['[data-wm-row]', 'local'], ['[data-wm-hint]', 'local'], ['[data-wb-hint]', 'backend']]) document.querySelector(q).style.display = this.value === v ? '' : 'none'">
+          <option value="local"${wsrc === "local" ? " selected" : ""}>Container hier (CPU dieser VM)</option>
+          <option value="backend"${wsrc === "backend" ? " selected" : ""}>über das Modell-Backend (GPU)</option></select>
+        <span data-wm-row style="display:${wsrc === "local" ? "" : "none"}"><span class="small muted">Modell</span>
+        <select data-wm="${x.id}">${[...new Set([...WMODELS, x.settings.model])].map((m) => `<option${m === x.settings.model ? " selected" : ""}>${esc(m)}</option>`).join("")}</select></span>
+        <button class="btn small" onclick="solWhisper()">Speichern</button>
+        <span class="hint" data-wm-hint style="display:${wsrc === "local" ? "" : "none"}">small: schnell auf der CPU · medium: besser für Deutsch · large-v3-turbo: am besten, braucht viel RAM/CPU</span>
+        <span class="hint" data-wb-hint style="display:${wsrc === "backend" ? "" : "none"}">Das Backend erkennt die Sprache (OpenAI-Schnittstelle /v1/audio/transcriptions). Bei MyrmidLM: im MyrmidLM-Dashboard auf der Karte eines Hosts unter „Spracherkennung“ ein Whisper-Modell einschalten (z. B. large-v3-turbo q5) und das Gerät wählen. Der Whisper-Container hier entfällt.</span></div>` : "";
     const st = x.settings || {};
     const files = x.id === "files" ? `<div class="opts"><span class="small muted">Dateien löschen nach</span>
         <input type="number" data-fk value="${st.keep_days || 7}" min="1" max="365" style="max-width:90px"><span class="small muted">Tagen</span>
@@ -1510,7 +1517,7 @@ async function solImages() {
   await apply(false);
 }
 async function solWhisper() {
-  const r = await api("/api/solution/whisper", { settings: { model: document.querySelector('[data-wm="whisper"]').value } });
+  const r = await api("/api/solution/whisper", { settings: { model: document.querySelector('[data-wm="whisper"]').value, source: document.querySelector("[data-wsrc]").value } });
   if (!r.ok) return alert(r.error);
   await apply(false);
 }

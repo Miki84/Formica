@@ -495,6 +495,11 @@ def dashboard_url(cfg: dict) -> str:
     return f"{u.scheme}://{u.hostname}:8090" if u.hostname else ""
 
 
+def whisper_backend(cfg: dict) -> bool:
+    """Speech recognition from the model backend (MyrmidLM /v1/audio/transcriptions) instead of the container."""
+    return solution_conf(cfg, "whisper")["settings"].get("source") == "backend"
+
+
 def embedding_endpoint(cfg: dict) -> tuple[str, str, str]:
     """(base URL, key, model name) Open WebUI uses for the embeddings."""
     r = cfg["rag"]
@@ -618,7 +623,7 @@ def solution_conf(cfg: dict, sid: str) -> dict:
     raw = (cfg.get("solutions") or {}).get(sid) or {}
     routing = dict(cat.get("routing") or {"type": "none", "port": 0, "sub": ""})
     routing.update(raw.get("routing") or {})
-    settings = {"whisper": {"model": WHISPER_MODELS[0]},
+    settings = {"whisper": {"model": WHISPER_MODELS[0], "source": "local"},
                 "files": {"keep_days": 7},
                 "images": {"mode": "backend", "api": "openai", "model": "sd15", "size": "", "url": "", "key": "",
                            "ext_model": "", "workflow": "", "nodes": "", "backend_info": {}},
@@ -673,6 +678,8 @@ def enabled_services(cfg: dict) -> list[str]:
             if svc == "docling" and not cfg["rag"]["docling"]:
                 continue
             if svc == "embeddings" and cfg["rag"]["embedding_source"] != "local":
+                continue
+            if svc == "whisper" and whisper_backend(cfg):
                 continue
             if svc in ("images", "images-model") and solution_conf(cfg, "images")["settings"]["mode"] in ("external", "backend"):
                 continue
@@ -1952,7 +1959,12 @@ def render_compose(cfg: dict) -> dict:
         meta["defaultFeatureIds"] = [f for f, on in (("web_search", web), ("image_generation", img)) if on]
     if meta:
         webui_env["DEFAULT_MODEL_METADATA"] = json.dumps(meta)
-    if "whisper" in active:
+    if solution_conf(cfg, "whisper")["enabled"] and whisper_backend(cfg) and b["url"]:
+        # MyrmidLM: whisper-server on a host, the model is chosen on the host card (the name here is ignored)
+        webui_env.update({"AUDIO_STT_ENGINE": "openai", "AUDIO_STT_OPENAI_API_BASE_URL": cfg["backend"]["url"],
+                          "AUDIO_STT_OPENAI_API_KEY": cfg["backend"]["key"] or "none",
+                          "AUDIO_STT_MODEL": "whisper-1"})
+    elif "whisper" in active:
         webui_env.update({"AUDIO_STT_ENGINE": "openai", "AUDIO_STT_OPENAI_API_BASE_URL": "http://whisper:8000/v1",
                           "AUDIO_STT_OPENAI_API_KEY": "none",
                           "AUDIO_STT_MODEL": solution_conf(cfg, "whisper")["settings"]["model"]})
@@ -2044,7 +2056,7 @@ def render_compose(cfg: dict) -> dict:
             "volumes": ["./searxng/settings.yml:/etc/searxng/settings.yml:ro"],
             "networks": ["formica"],
         }
-    if "whisper" in active:
+    if "whisper" in active and not whisper_backend(cfg):
         model = solution_conf(cfg, "whisper")["settings"]["model"]
         services["whisper"] = {
             "image": IMAGES["whisper"], "restart": "unless-stopped",
@@ -5233,6 +5245,11 @@ class Handler(BaseHTTPRequestHandler):
                     ds = data["settings"]
                     if sid == "whisper" and ds.get("model"):
                         st["model"] = str(ds["model"]).strip()
+                    if sid == "whisper" and ds.get("source") in ("local", "backend"):
+                        if ds["source"] == "backend" and not cfg["backend"]["url"]:
+                            return self._json(400, {"ok": False, "error": "Zuerst unter „Modell-Backend“ die Adresse "
+                                                                          "des Backends eintragen."})
+                        st["source"] = ds["source"]
                     if sid == "hermes":
                         if ds.get("mode") in ("deploy", "connect"):
                             st["mode"] = ds["mode"]
