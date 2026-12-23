@@ -1,5 +1,17 @@
 # Änderungen
 
+## 0.24.0
+- **Datenschutz-Prüfung** (neue Lösung, Microsoft Presidio mit deutschem spaCy-Modell, läuft auf diesem Server):
+  - Der Filter „Formica Datenschutz“ in Open WebUI (für alle Modelle, auch Hermes) schickt, was ein Benutzer schreibt, vor dem Modell an die Prüfung. Gefundene Daten werden durch Platzhalter ersetzt, z. B. `<IBAN>`, `<PERSON>`, `<E-MAIL>`; der Benutzer sieht im Chat, was maskiert wurde.
+  - Datenarten: Namen, Orte, Firmen, E-Mail, Telefon, IBAN (mit Prüfziffer), Kreditkarte (Luhn), IP, Steuer-ID, USt-IdNr., Ausweis- und SV-Nummer, Geburtsdatum, Links; Schwelle und „nie maskieren“-Liste (z. B. Firmenname) einstellbar.
+  - Modi: aus, nur melden, maskieren, maskieren und sperren (Nachrichten mit erkannter Prompt-Injection werden abgelehnt). Für alle, für Admins und je Gruppe; bei mehreren Gruppen gilt die strengste. Bei Ausfall der Prüfung: durchlassen oder ablehnen.
+  - Prompt-Injections über Muster (deutsch und englisch), eigene Muster ergänzbar.
+  - „Auch für MyrmidLM bereitstellen“: die Prüfung auf einem Port dieses Servers mit Token, für den Prüfhaken von MyrmidLM (ab 2.31.0). Dann werden auch Anfragen geprüft, die direkt an MyrmidLM gehen.
+  - Grenzen: hochgeladene Dokumente und Antworten von Werkzeugen werden nicht geprüft.
+- **Langfuse** (neue Lösung, v4, MIT-Lizenz) mit eigenen Datenbanken (PostgreSQL, ClickHouse, Redis, MinIO), Oberfläche über Caddy (Port 3300 oder Subdomain `langfuse`). Organisation, Projekt, Schlüssel und der erste Benutzer werden beim ersten Start angelegt; die Anmeldung steht in der Karte.
+  - Der Filter „Formica Langfuse“ meldet jede Antwort im Hintergrund (OpenTelemetry): Modell, Dauer, Token, Chat, Benutzer; wahlweise ohne oder mit Frage und Antwort (nach der Datenschutz-Prüfung), nur für gewählte Gruppen, Benutzer mit E-Mail, nur als Kennung oder ohne.
+- Formica pflegt beide Filter bei jedem „Übernehmen“ in Open WebUI (anlegen, Einstellungen, für alle Modelle einschalten, beim Abschalten entfernen).
+
 ## 0.23.0
 - **Whisper über das Modell-Backend:** Die Lösung „Whisper“ hat eine Quelle: „Container hier“ (wie bisher, speaches auf der CPU dieser VM) oder „über das Modell-Backend“. Dann nutzt Open WebUI die Spracherkennung des Backends (`/v1/audio/transcriptions`, OpenAI-Schnittstelle) mit dessen Adresse und Key, der Whisper-Container entfällt. Mit MyrmidLM ab 2.29.0 läuft Whisper so auf einer GPU eines Hosts; Modell und Gerät wählt man dort auf der Host-Karte unter „Spracherkennung“.
 

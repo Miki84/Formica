@@ -18,6 +18,8 @@ Formica (lateinisch „Ameise“) ist das Gegenstück zu [MyrmidLM](https://gith
 | Whisper (optional) | Spracheingabe im Chat |
 | n8n (optional) | Workflows und Automatisierung |
 | Hindsight (optional) | Langzeitgedächtnis für Hermes, eine Bank je Benutzer |
+| Datenschutz-Prüfung (optional) | Microsoft Presidio mit deutschem Modell: personenbezogene Daten maskieren, bevor das Modell sie sieht, Prompt-Injections melden oder sperren; je Gruppe, auch als Prüfhaken für MyrmidLM |
+| Langfuse (optional) | Nachvollziehbarkeit: jede Antwort mit Modell, Dauer, Token und Benutzer, auf Wunsch mit Inhalten, nur für gewählte Gruppen |
 | Interaktive Antworten (optional) | Generative UI mit OpenUI: Diagramme, Tabellen und Formulare im Chat |
 | Microsoft 365 (optional) | Outlook, Kalender, OneDrive und SharePoint im Chat, je Benutzer mit eigenen Rechten, nur lesend |
 | DocuWare (optional) | Archiv im Chat durchsuchen und lesen, je Benutzer mit seinen DocuWare-Rechten, nur lesend |

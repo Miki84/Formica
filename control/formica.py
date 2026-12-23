@@ -132,6 +132,14 @@ IMAGES = {
     "terminal": "ghcr.io/open-webui/open-terminal:0.19.1",  # full image: the only one with multi-user mode
     "hindsight": "images.hindsight.ai/hindsight:latest",
     "hindsight-db": "pgvector/pgvector:pg17",
+    # Langfuse v4 (MIT) with its own databases, as in Langfuse's docker-compose.yml
+    "langfuse-web": "docker.langfuse.com/langfuse/langfuse:4",
+    "langfuse-worker": "docker.langfuse.com/langfuse/langfuse-worker:4",
+    "langfuse-db": "postgres:17",
+    "langfuse-clickhouse": "clickhouse/clickhouse-server:26.3.62.3",
+    "langfuse-redis": "redis:7",
+    "langfuse-minio": "cgr.dev/chainguard/minio",
+    "guard": "formica-guard:local",  # built from app/services/guard (Presidio + spaCy de_core_news_md)
 }
 IMAGES_CUDA = "ghcr.io/leejet/stable-diffusion.cpp:master-cuda"
 
@@ -162,6 +170,13 @@ MODULES = [
     ("radar", "Ausschreibungs-Radar", "Holt öffentliche Ausschreibungen, bewertet sie mit dem Sprachmodell, Portal unter /radar/", True),
     ("hindsight-db", "Hindsight-Datenbank", "PostgreSQL mit pgvector für das Langzeitgedächtnis", True),
     ("hindsight", "Hindsight", "Langzeitgedächtnis für Hermes (Fakten, Personen, Zusammenhänge), mit Oberfläche", True),
+    ("guard", "Datenschutz-Prüfung", "Presidio: findet personenbezogene Daten und Prompt-Injections, maskiert vor dem Modell", True),
+    ("langfuse-web", "Langfuse", "Oberfläche und Annahme der Traces", True),
+    ("langfuse-worker", "Langfuse-Worker", "Verarbeitet die Traces im Hintergrund", True),
+    ("langfuse-db", "Langfuse-Datenbank", "PostgreSQL für Benutzer, Projekte und Einstellungen", True),
+    ("langfuse-clickhouse", "ClickHouse", "Datenbank der Traces", True),
+    ("langfuse-redis", "Redis", "Warteschlange von Langfuse", True),
+    ("langfuse-minio", "MinIO", "Ablage der eingehenden Ereignisse", True),
 ]
 
 # Solutions (what the cockpit shows): a solution or a bundle of services.
@@ -199,6 +214,13 @@ CATALOG = [
     {"id": "genui", "label": "Interaktive Antworten (OpenUI)", "icon": "spark",
      "desc": "Generative UI: Diagramme, Tabellen, Formulare und Karten direkt im Chat (Werkzeug für Open WebUI)",
      "services": []},
+    {"id": "guard", "label": "Datenschutz-Prüfung", "icon": "shield",
+     "desc": "Personenbezogene Daten (Namen, IBAN, E-Mail, Telefon …) maskieren, bevor das Modell sie sieht; Prompt-Injections melden oder sperren; je Gruppe einstellbar, auch für MyrmidLM",
+     "services": ["guard"]},
+    {"id": "langfuse", "label": "Langfuse (Nachvollziehbarkeit)", "icon": "chart",
+     "desc": "Jede Antwort mit Modell, Dauer, Token und Benutzer, auf Wunsch mit Frage und Antwort; Auswertungen und Bewertungen, nur für gewählte Gruppen",
+     "services": ["langfuse-db", "langfuse-clickhouse", "langfuse-redis", "langfuse-minio", "langfuse-worker", "langfuse-web"],
+     "web": ("langfuse-web", 3000), "routing": {"type": "port", "port": 3300, "sub": "langfuse"}},
     {"id": "n8n", "label": "n8n", "icon": "flow",
      "desc": "Workflows und Automatisierung", "services": ["n8n"], "web": ("n8n", 5678),
      "routing": {"type": "port", "port": 5678, "sub": "n8n"}},
@@ -404,9 +426,17 @@ def load_config() -> dict:
         changed = False
         for k in ("pg_password", "qdrant_key", "webui_secret", "searxng_secret", "files_key",
                   "hermes_key", "hermes_bridge_key", "hermes_jwt", "hindsight_db", "hindsight_key",
-                  "hindsight_ui", "docuware_key", "terminal_key", "m365read_key", "radar_key"):
+                  "hindsight_ui", "docuware_key", "terminal_key", "m365read_key", "radar_key",
+                  "guard_key", "langfuse_db", "langfuse_ch", "langfuse_redis", "langfuse_minio", "langfuse_salt",
+                  "langfuse_auth", "langfuse_admin"):
             if not sec.get(k):
                 sec[k] = secrets.token_hex(24)  # hex: safe inside URLs
+                changed = True
+        for k, make in (("langfuse_enc", lambda: secrets.token_hex(32)),  # Langfuse wants exactly 64 hex
+                        ("langfuse_pk", lambda: "pk-lf-" + secrets.token_hex(16)),
+                        ("langfuse_sk", lambda: "sk-lf-" + secrets.token_hex(24))):
+            if not sec.get(k):
+                sec[k] = make()
                 changed = True
         if cfg.get("admin") and not cfg.get("admins"):  # up to 0.4.5: one password, no user name
             cfg["admins"] = [{"user": "admin", "name": "Admin", "email": "", "role": "admin", "pw": cfg["admin"]}]
@@ -637,6 +667,16 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                 # parallel: language model requests at once (Hindsight's default of 32 floods a local cluster)
                 "hindsight": {"mode": "deploy", "model": "", "reranker": "local", "url": "", "key": "", "parallel": 2},
                 "genui": {"source": "local", "default_on": True},
+                # mode for everyone, stricter or looser per Open WebUI group; myrmid: reachable for MyrmidLM's
+                # check hook on this server's port (with the key)
+                "guard": {"mode": "mask", "groups_off": "", "groups_report": "", "groups_mask": "", "groups_block": "",
+                          "admins": "", "scope": "new", "fail": "open", "notify": True, "threshold": 0.6,
+                          "entities": "PERSON,EMAIL_ADDRESS,PHONE_NUMBER,IBAN_CODE,CREDIT_CARD,DE_TAX_ID,DE_VAT_ID,"
+                                      "DE_ID_CARD,DE_SOCIAL_SECURITY,DATE_OF_BIRTH",
+                          "allow": "", "injection": True, "patterns": "", "myrmid": False, "port": 8096},
+                # content: metadata (model, time, tokens, user) or full (with question and answer);
+                # groups: only these Open WebUI groups (empty = all); users: email | id | none
+                "langfuse": {"content": "metadata", "groups": "", "users": "email", "admin_email": ""},
                 # tenders of the Bekanntmachungsservice (all German notices, national and EU), see RADAR_DEFAULTS
                 "radar": json.loads(json.dumps(RADAR_DEFAULTS)),
                 # workflows with an MCP Server Trigger, offered as tools in the chat: name, url, key, groups
@@ -1382,6 +1422,124 @@ def hindsight_services(cfg: dict) -> dict:
                 # extracting facts and consolidating is routine work: long thinking only costs time
                 "HINDSIGHT_API_LLM_REASONING_EFFORT": "low"},
             "volumes": ["hindsight_cache:/home/hindsight/.cache"], "networks": ["formica"]},
+    }
+
+
+GUARD_ENTITIES = ["PERSON", "LOCATION", "ORGANIZATION", "EMAIL_ADDRESS", "PHONE_NUMBER", "IBAN_CODE", "CREDIT_CARD",
+                  "IP_ADDRESS", "DE_TAX_ID", "DE_VAT_ID", "DE_ID_CARD", "DE_SOCIAL_SECURITY", "DATE_OF_BIRTH", "URL"]
+GUARD_MODES = ("off", "report", "mask", "block")
+
+
+def guard_service(cfg: dict) -> dict:
+    """The check service (Presidio): for Open WebUI's filter inside the network, and on a port of this server
+    for MyrmidLM's check hook when that is switched on."""
+    st = solution_conf(cfg, "guard")["settings"]
+    svc = {
+        "build": {"context": str(HOME / "app" / "services" / "guard")},
+        "image": IMAGES["guard"], "restart": "unless-stopped",
+        "environment": {"GUARD_KEY": cfg["secrets"]["guard_key"],
+                        "GUARD_ENTITIES": st.get("entities") or "",
+                        "GUARD_THRESHOLD": str(st.get("threshold") or 0.6),
+                        "GUARD_ALLOW": st.get("allow") or "",
+                        "GUARD_INJECTION": "1" if st.get("injection", True) else "0",
+                        "GUARD_INJECTION_PATTERNS": st.get("patterns") or ""},
+        "networks": ["formica"],
+        "deploy": {"resources": {"limits": {"memory": "1536m"}}},
+    }
+    if st.get("myrmid"):
+        svc["ports"] = [f"{int(st.get('port') or 8096)}:8000"]
+    return svc
+
+
+def guard_myrmid_url(cfg: dict) -> str:
+    st = solution_conf(cfg, "guard")["settings"]
+    if not st.get("myrmid"):
+        return ""
+    return f"http://{cfg['general']['host'] or '<server>'}:{int(st.get('port') or 8096)}/check"
+
+
+def langfuse_url(cfg: dict) -> str:
+    rt = next((r for r in web_routes(cfg) if r["id"] == "langfuse"), None)
+    return route_url(cfg, rt) if rt else "http://localhost:3300"
+
+
+def langfuse_admin_email(cfg: dict) -> str:
+    st = solution_conf(cfg, "langfuse")["settings"]
+    first = next((a.get("email") for a in cfg.get("admins") or [] if a.get("email")), "")
+    return (st.get("admin_email") or first or "admin@formica.local").strip()
+
+
+def langfuse_services(cfg: dict) -> dict:
+    """Langfuse v4 as in Langfuse's own docker-compose.yml: web, worker, PostgreSQL, ClickHouse, Redis and MinIO
+    (bucket "langfuse"), all only inside Formica's network; the web interface through Caddy. Organisation,
+    project, API keys and the first user are created on the first start (headless initialisation)."""
+    s = cfg["secrets"]
+    env = {
+        "NEXTAUTH_URL": langfuse_url(cfg),
+        "DATABASE_URL": f"postgresql://langfuse:{s['langfuse_db']}@langfuse-db:5432/langfuse",
+        "SALT": s["langfuse_salt"], "ENCRYPTION_KEY": s["langfuse_enc"],
+        "TELEMETRY_ENABLED": "false", "LANGFUSE_ENABLE_EXPERIMENTAL_FEATURES": "false",
+        "CLICKHOUSE_MIGRATION_URL": "clickhouse://langfuse-clickhouse:9000",
+        "CLICKHOUSE_URL": "http://langfuse-clickhouse:8123",
+        "CLICKHOUSE_USER": "clickhouse", "CLICKHOUSE_PASSWORD": s["langfuse_ch"],
+        "CLICKHOUSE_CLUSTER_ENABLED": "false",
+        "REDIS_HOST": "langfuse-redis", "REDIS_PORT": "6379", "REDIS_AUTH": s["langfuse_redis"],
+    }
+    for kind, prefix in (("EVENT", "events/"), ("MEDIA", "media/")):
+        env.update({f"LANGFUSE_S3_{kind}_UPLOAD_BUCKET": "langfuse", f"LANGFUSE_S3_{kind}_UPLOAD_REGION": "auto",
+                    f"LANGFUSE_S3_{kind}_UPLOAD_ACCESS_KEY_ID": "minio",
+                    f"LANGFUSE_S3_{kind}_UPLOAD_SECRET_ACCESS_KEY": s["langfuse_minio"],
+                    f"LANGFUSE_S3_{kind}_UPLOAD_ENDPOINT": "http://langfuse-minio:9000",
+                    f"LANGFUSE_S3_{kind}_UPLOAD_FORCE_PATH_STYLE": "true", f"LANGFUSE_S3_{kind}_UPLOAD_PREFIX": prefix})
+    deps = {n: {"condition": "service_healthy"} for n in ("langfuse-db", "langfuse-clickhouse", "langfuse-redis",
+                                                          "langfuse-minio")}
+    web_env = {**env, "NEXTAUTH_SECRET": s["langfuse_auth"],
+               "LANGFUSE_S3_MEDIA_UPLOAD_INTERNAL_ENDPOINT": "http://langfuse-minio:9000",
+               "LANGFUSE_INIT_ORG_ID": "formica", "LANGFUSE_INIT_ORG_NAME": cfg["general"].get("name") or "Formica",
+               "LANGFUSE_INIT_PROJECT_ID": "formica", "LANGFUSE_INIT_PROJECT_NAME": "Open WebUI",
+               "LANGFUSE_INIT_PROJECT_PUBLIC_KEY": s["langfuse_pk"], "LANGFUSE_INIT_PROJECT_SECRET_KEY": s["langfuse_sk"],
+               "LANGFUSE_INIT_USER_EMAIL": langfuse_admin_email(cfg), "LANGFUSE_INIT_USER_NAME": "Formica",
+               "LANGFUSE_INIT_USER_PASSWORD": s["langfuse_admin"],
+               # no self-service sign-up: further users are invited from inside Langfuse
+               "AUTH_DISABLE_SIGNUP": "true"}
+    return {
+        "langfuse-db": {
+            "image": IMAGES["langfuse-db"], "restart": "unless-stopped",
+            "environment": {"POSTGRES_USER": "langfuse", "POSTGRES_PASSWORD": s["langfuse_db"], "POSTGRES_DB": "langfuse",
+                            "TZ": "UTC", "PGTZ": "UTC"},
+            "volumes": ["langfuse_db:/var/lib/postgresql/data"],
+            "healthcheck": {"test": ["CMD-SHELL", "pg_isready -U langfuse -d langfuse"], "interval": "5s",
+                            "timeout": "3s", "retries": 20},
+            "networks": ["formica"]},
+        "langfuse-clickhouse": {
+            "image": IMAGES["langfuse-clickhouse"], "restart": "unless-stopped", "user": "101:101",
+            "environment": {"CLICKHOUSE_DB": "default", "CLICKHOUSE_USER": "clickhouse",
+                            "CLICKHOUSE_PASSWORD": s["langfuse_ch"]},
+            "volumes": ["langfuse_clickhouse:/var/lib/clickhouse", "langfuse_clickhouse_logs:/var/log/clickhouse-server"],
+            "healthcheck": {"test": ["CMD-SHELL", "wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1"],
+                            "interval": "5s", "timeout": "5s", "retries": 20, "start_period": "5s"},
+            "networks": ["formica"]},
+        "langfuse-redis": {
+            "image": IMAGES["langfuse-redis"], "restart": "unless-stopped",
+            "command": ["--requirepass", s["langfuse_redis"], "--maxmemory-policy", "noeviction"],
+            "volumes": ["langfuse_redis:/data"],
+            "healthcheck": {"test": ["CMD", "redis-cli", "-a", s["langfuse_redis"], "--no-auth-warning", "ping"],
+                            "interval": "3s", "timeout": "10s", "retries": 20},
+            "networks": ["formica"]},
+        "langfuse-minio": {
+            "image": IMAGES["langfuse-minio"], "restart": "unless-stopped", "entrypoint": "sh",
+            "command": ["-c", 'mkdir -p /data/langfuse && minio server --address ":9000" --console-address ":9001" /data'],
+            "environment": {"MINIO_ROOT_USER": "minio", "MINIO_ROOT_PASSWORD": s["langfuse_minio"]},
+            "volumes": ["langfuse_minio:/data"],
+            "healthcheck": {"test": ["CMD", "mc", "ready", "local"], "interval": "2s", "timeout": "5s", "retries": 20,
+                            "start_period": "2s"},
+            "networks": ["formica"]},
+        "langfuse-worker": {
+            "image": IMAGES["langfuse-worker"], "restart": "unless-stopped", "depends_on": deps,
+            "environment": env, "networks": ["formica"]},
+        "langfuse-web": {
+            "image": IMAGES["langfuse-web"], "restart": "unless-stopped", "depends_on": deps,
+            "environment": web_env, "networks": ["formica"]},
     }
 
 
@@ -2233,6 +2391,10 @@ def render_compose(cfg: dict) -> dict:
         services.update(hermes_services(cfg, active))
     if "hindsight" in active:
         services.update(hindsight_services(cfg))
+    if "guard" in active:
+        services["guard"] = guard_service(cfg)
+    if "langfuse-web" in active:
+        services.update(langfuse_services(cfg))
     if "hermes" in services and hermes_restricted(cfg):
         # what Hermes may still reach: Caddy (relays to the model etc.), search, memory, image service
         _rw, _relays, internal = hermes_relays(cfg)
@@ -2274,7 +2436,8 @@ def render_compose(cfg: dict) -> dict:
                                     "qdrant_data", "embeddings_models", "whisper_models", "n8n_data", "terminal_home",
                                     "files_data", "images_models", "hermes_data", "hindsight_db",
                                     "hindsight_cache", "hermes_sandbox_lib", "hermes_sandbox_certs",
-                                    "hermes_bridge_tokens", "radar_data",
+                                    "hermes_bridge_tokens", "radar_data", "langfuse_db", "langfuse_clickhouse",
+                                    "langfuse_clickhouse_logs", "langfuse_redis", "langfuse_minio",
                                     *custom_vols)},
         "networks": {"formica": {}, **({HERMES_NET: {"internal": True}} if any(
             HERMES_NET in (sv.get("networks") or []) for sv in services.values()) else {})},
@@ -2509,6 +2672,9 @@ def apply_stack(pull: bool = False) -> bool:
         steps.append(openui_sync)  # the tool lives inside Open WebUI, not in a container of its own
     if cfg["chat"].get("skills", True):
         steps.append(skills_sync)
+    fst = functions_state()
+    if any(solution_conf(cfg, sid)["enabled"] or (fst.get(sid) or {}).get("installed") for sid in FORMICA_FILTERS):
+        steps.append(functions_sync)  # the filters live inside Open WebUI
     if solution_conf(cfg, "m365")["enabled"]:
         steps.append(m365_sync)
     if solution_conf(cfg, "docuware")["enabled"] and \
@@ -2747,6 +2913,121 @@ def openui_sync(log) -> bool:
         log(f"OpenUI: {e}")
         _openui_save_state(error=str(e))
         event(f"OpenUI: {e}", "warn")
+    return True
+
+
+# --------------------------------------------------------------------------
+# Filters in Open WebUI: Datenschutz-Prüfung (guard) and Langfuse
+# --------------------------------------------------------------------------
+# Both are Open WebUI "functions" of type filter, global for all models. Formica writes their code and
+# valves from its own settings on every "Übernehmen"; edits inside Open WebUI are overwritten.
+
+FUNCTIONS_DIR = HERE / "functions"
+FUNCTIONS_STATE = HOME / "functions.json"
+FORMICA_FILTERS = {"guard": ("formica_guard", "Formica Datenschutz"), "langfuse": ("formica_langfuse", "Formica Langfuse")}
+
+
+def functions_state() -> dict:
+    try:
+        return json.loads(FUNCTIONS_STATE.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _functions_save(sid: str, **kw) -> None:
+    st = functions_state()
+    st[sid] = {**(st.get(sid) or {}), **kw, "time": time.strftime("%Y-%m-%d %H:%M")}
+    FUNCTIONS_STATE.write_text(json.dumps(st, indent=1))
+
+
+def filter_valves(cfg: dict, sid: str) -> dict:
+    st = solution_conf(cfg, sid)["settings"]
+    if sid == "guard":
+        return {"priority": -10, "url": "http://guard:8000/check", "key": cfg["secrets"]["guard_key"],
+                "mode": st.get("mode") or "mask", "groups_off": st.get("groups_off") or "",
+                "groups_report": st.get("groups_report") or "", "groups_mask": st.get("groups_mask") or "",
+                "groups_block": st.get("groups_block") or "", "admins": st.get("admins") or "",
+                "scope": st.get("scope") or "new", "fail": st.get("fail") or "open", "timeout_s": 15,
+                "notify": bool(st.get("notify", True))}
+    return {"priority": 50, "url": "http://langfuse-web:3000", "public_key": cfg["secrets"]["langfuse_pk"],
+            "secret_key": cfg["secrets"]["langfuse_sk"], "content": st.get("content") or "metadata",
+            "groups": st.get("groups") or "", "users": st.get("users") or "email",
+            "environment": re.sub(r"[^a-z0-9_-]", "-", (cfg["general"].get("name") or "formica").lower())[:40] or "formica"}
+
+
+def functions_sync(log) -> bool:
+    """Install, update or remove Formica's filters in Open WebUI. Never fails the whole job."""
+    cfg = load_config()
+    try:
+        code, _b = 0, ""
+        for _ in range(60):
+            code, _b = owui_call("-", "GET", "/health", timeout=20)
+            if code == 200:
+                break
+            time.sleep(3)
+        else:
+            raise RuntimeError("Open WebUI antwortet nicht")
+        adm = owui_admin()
+        if not adm:
+            msg = "In Open WebUI gibt es noch keinen Admin. Nach der ersten Anmeldung „Übernehmen“ klicken."
+            for sid in FORMICA_FILTERS:
+                if solution_conf(cfg, sid)["enabled"]:
+                    _functions_save(sid, error=msg)
+            log("Filter: " + msg)
+            return True
+        token = owui_token(cfg, *adm)
+    except Exception as e:  # noqa: BLE001
+        log(f"Filter: {e}")
+        for sid in FORMICA_FILTERS:
+            _functions_save(sid, error=str(e))
+        return True
+    for sid, (fid, name) in FORMICA_FILTERS.items():
+        try:
+            on = solution_conf(cfg, sid)["enabled"]
+            code, body = owui_call(token, "GET", f"/api/v1/functions/id/{fid}")
+            exists = code == 200
+            if not on:
+                if exists:
+                    code, body = owui_call(token, "DELETE", f"/api/v1/functions/id/{fid}/delete")
+                    log(f"{name}: aus Open WebUI entfernt" if code == 200 else f"{name}: Entfernen {code} {body[:200]}")
+                _functions_save(sid, installed=False, error="")
+                continue
+            content = (FUNCTIONS_DIR / f"{fid}.py").read_text()
+            form = {"id": fid, "name": name, "content": content,
+                    "meta": {"description": "Eingerichtet und gepflegt von Formica (Einstellungen dort)"}}
+            cur = json.loads(body or "{}") if exists else {}
+            if not exists:
+                code, body = owui_call(token, "POST", "/api/v1/functions/create", form)
+                if code != 200:
+                    raise RuntimeError(f"Anlegen: {code} {body[:300]}")
+                cur = json.loads(body or "{}")
+                log(f"{name}: in Open WebUI angelegt")
+            elif cur.get("content") != content or cur.get("name") != name:
+                code, body = owui_call(token, "POST", f"/api/v1/functions/id/{fid}/update", form)
+                if code != 200:
+                    raise RuntimeError(f"Aktualisieren: {code} {body[:300]}")
+                cur = json.loads(body or "{}") or cur
+                log(f"{name}: aktualisiert")
+            code, body = owui_call(token, "POST", f"/api/v1/functions/id/{fid}/valves/update", filter_valves(cfg, sid))
+            if code != 200:
+                raise RuntimeError(f"Einstellungen: {code} {body[:300]}")
+            code, body = owui_call(token, "GET", f"/api/v1/functions/id/{fid}")
+            cur = json.loads(body or "{}") if code == 200 else cur
+            if not cur.get("is_active"):
+                owui_call(token, "POST", f"/api/v1/functions/id/{fid}/toggle")
+            if not cur.get("is_global"):
+                owui_call(token, "POST", f"/api/v1/functions/id/{fid}/toggle/global")
+            code, body = owui_call(token, "GET", f"/api/v1/functions/id/{fid}")
+            cur = json.loads(body or "{}") if code == 200 else {}
+            if not (cur.get("is_active") and cur.get("is_global")):
+                raise RuntimeError("Filter angelegt, aber nicht für alle Modelle eingeschaltet")
+            _functions_save(sid, installed=True, error="")
+            log(f"{name}: für alle Modelle eingeschaltet")
+            event(f"{name} in Open WebUI eingerichtet")
+        except Exception as e:  # noqa: BLE001 - shown in the solution card
+            log(f"{name}: {e}")
+            _functions_save(sid, error=str(e))
+            event(f"{name}: {e}", "warn")
     return True
 
 
@@ -3665,6 +3946,11 @@ def solutions_status(cfg: dict) -> list[dict]:
                     **({"radar_model": radar_model(cfg)} if cat["id"] == "radar" else {}),
                     **({"agent_url": hermes_agent_url(cfg)} if cat["id"] == "hermes" else {}),
                     **({"ui_key": cfg["secrets"]["hindsight_ui"]} if cat["id"] == "hindsight" else {}),
+                    **({"filter": functions_state().get(cat["id"]) or {}} if cat["id"] in FORMICA_FILTERS else {}),
+                    **({"guard_url": guard_myrmid_url(cfg), "guard_key": cfg["secrets"]["guard_key"],
+                        "entities_all": GUARD_ENTITIES} if cat["id"] == "guard" else {}),
+                    **({"lf_login": langfuse_admin_email(cfg), "lf_password": cfg["secrets"]["langfuse_admin"]}
+                       if cat["id"] == "langfuse" else {}),
                     **({"m365": {"redirect": m365_redirect(cfg), "public": webui_url(cfg) + M365_PATH,
                                  "permissions": sorted({p for a in m365_areas(cfg) for p in M365_PERMISSIONS[a]}),
                                  "ready": m365_state().get("key") == m365_key(cfg),
@@ -3681,6 +3967,10 @@ def solutions_status(cfg: dict) -> list[dict]:
                                    "https": webui_url(cfg).startswith("https://")}} if cat["id"] == "genui" else {}),
                     "state": ("partial" if cat["id"] == "genui" and sc["enabled"] and
                               (openui_state().get("error") or not openui_state().get("installed"))
+                              else "partial" if cat["id"] in FORMICA_FILTERS and sc["enabled"] and
+                              overall(members, True) == "running" and
+                              ((functions_state().get(cat["id"]) or {}).get("error") or
+                               not (functions_state().get(cat["id"]) or {}).get("installed"))
                               else overall(members, sc["enabled"])),
                     "members": [{"name": n, "label": next((m[1] for m in MODULES if m[0] == n), n),
                                  "state": svc.get(n, {}).get("state", "aus"),
@@ -5431,6 +5721,61 @@ class Handler(BaseHTTPRequestHandler):
                             st["hermes_client_id"] = str(ds["hermes_client_id"]).strip()
                         if ds.get("hermes_client_secret") and ds["hermes_client_secret"] != "********":
                             st["hermes_client_secret"] = ds["hermes_client_secret"].strip()
+                    if sid == "guard":
+                        for k in ("mode", "admins"):
+                            if k in ds:
+                                v = str(ds[k] or "")
+                                if v not in GUARD_MODES and not (k == "admins" and v == ""):
+                                    return self._json(400, {"error": f"Modus: {', '.join(GUARD_MODES)}"})
+                                st[k] = v
+                        for k in ("groups_off", "groups_report", "groups_mask", "groups_block"):
+                            if k in ds:
+                                st[k] = ", ".join(split_groups(str(ds[k] or "")))
+                        if ds.get("scope") in ("new", "all"):
+                            st["scope"] = ds["scope"]
+                        if ds.get("fail") in ("open", "closed"):
+                            st["fail"] = ds["fail"]
+                        for k in ("notify", "injection", "myrmid"):
+                            if k in ds:
+                                st[k] = ds[k] in (True, "on", "true", "1")
+                        if "threshold" in ds:
+                            try:
+                                st["threshold"] = max(0.1, min(0.99, float(str(ds["threshold"]).replace(",", "."))))
+                            except (TypeError, ValueError):
+                                return self._json(400, {"error": "Schwelle: Zahl zwischen 0,1 und 0,99"})
+                        if "entities" in ds:
+                            ents = [e.strip().upper() for e in re.split(r"[,\s]+", str(ds["entities"] or "")) if e.strip()]
+                            bad = [e for e in ents if e not in GUARD_ENTITIES]
+                            if bad:
+                                return self._json(400, {"error": "Unbekannte Datenarten: " + ", ".join(bad)})
+                            st["entities"] = ",".join(ents)
+                        for k in ("allow", "patterns"):
+                            if k in ds:
+                                st[k] = str(ds[k] or "")[:4000]
+                        for ln in (st.get("patterns") or "").splitlines():
+                            if ln.strip():
+                                try:
+                                    re.compile(ln)
+                                except re.error as e:
+                                    return self._json(400, {"error": f"Muster „{ln[:40]}“: {e}"})
+                        if "port" in ds:
+                            try:
+                                st["port"] = int(ds["port"])
+                                assert 1024 <= st["port"] <= 65535
+                            except (TypeError, ValueError, AssertionError):
+                                return self._json(400, {"error": "Port von 1024 bis 65535"})
+                    if sid == "langfuse":
+                        if ds.get("content") in ("metadata", "full"):
+                            st["content"] = ds["content"]
+                        if ds.get("users") in ("email", "id", "none"):
+                            st["users"] = ds["users"]
+                        if "groups" in ds:
+                            st["groups"] = ", ".join(split_groups(str(ds["groups"] or "")))
+                        if "admin_email" in ds:
+                            v = str(ds["admin_email"] or "").strip()
+                            if v and not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", v):
+                                return self._json(400, {"error": "E-Mail-Adresse für die Anmeldung an Langfuse"})
+                            st["admin_email"] = v
                     if sid == "genui":
                         if ds.get("source") in ("local", "cdn"):
                             st["source"] = ds["source"]

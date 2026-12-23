@@ -1041,7 +1041,9 @@ const ICONS = {
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 7l9 6 9-6"/>',
   spark: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 15v-3M11 15V9M15 15v-5M3 8h18"/>',
   terminal: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 9 3 3-3 3M13 15h4"/>',
-  agent: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M8 4h8M9 14h.01M15 14h.01M9 17h6"/>' };
+  agent: '<rect x="4" y="8" width="16" height="12" rx="3"/><path d="M12 8V4M8 4h8M9 14h.01M15 14h.01M9 17h6"/>',
+  shield: '<path d="M12 3 4 6v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V6z"/><path d="m9 12 2 2 4-4"/>',
+  chart: '<path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/>' };
 const ico = (k) => `<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${ICONS[k] || ICONS.box}</svg>`;
 const STATE_SOL = { running: "Läuft", partial: "Teilweise", stopped: "Gestoppt", available: "Verfügbar" };
 const stPill = (st) => `<span class="st-pill st-${st}"><span class="dot ${st === "running" ? "ok" : st === "partial" ? "warn" : st === "stopped" ? "bad" : ""}"></span>${STATE_SOL[st]}</span>`;
@@ -1296,6 +1298,41 @@ async function loadSolutions() {
       <b>In Entra</b> (App-Registrierung, eigene oder die der Benutzeranmeldung): Umleitungs-URI, Plattform „Web“: <code>${esc(ms.redirect || "")}</code>; ein geheimer Clientschlüssel; API-Berechtigungen „Microsoft Graph → Delegiert“: <code>${esc((ms.permissions || []).join(", "))}</code>, dazu einmal „Administratorzustimmung erteilen“.<br>
       Braucht HTTPS mit vertrauenswürdigem Zertifikat (Let’s Encrypt, eigenes Zertifikat oder Ihr Reverse Proxy). Open WebUI muss die eigene Adresse ${esc(ms.public || "")} erreichen. Dateien und Mail-Anhänge: Das Modell holt sich einen kurzlebigen Download-Link und liest den Inhalt über das Werkzeug „Microsoft 365: Dokumente lesen“ als Text (PDF, Word, Excel, PowerPoint; dafür Docling einschalten). Im Chat dazu beide Werkzeuge einschalten.</p>` : "";
     const ou = x.openui || {};
+    const fst = x.filter || {};
+    const fltState = x.enabled ? `<p class="hint" style="margin-top:6px">${fst.installed && !fst.error ? `<span class="dot ok"></span> Filter in Open WebUI für alle Modelle eingeschaltet (${esc(fst.time || "")}).` : `<span class="dot warn"></span> ${esc(fst.error || "Filter noch nicht in Open WebUI: „Übernehmen“ klicken.")}`}</p>` : "";
+    const gmode = (k, v, empty) => `<select data-gd="${k}">${empty ? `<option value=""${!v ? " selected" : ""}>${esc(empty)}</option>` : ""}${[["off", "aus"], ["report", "nur melden"], ["mask", "maskieren"], ["block", "maskieren und sperren"]].map(([m, l]) => `<option value="${m}"${v === m ? " selected" : ""}>${l}</option>`).join("")}</select>`;
+    const ents = new Set(String(st.entities || "").split(",").filter(Boolean));
+    const ENT_DE = { PERSON: "Namen", LOCATION: "Orte", ORGANIZATION: "Firmen", EMAIL_ADDRESS: "E-Mail", PHONE_NUMBER: "Telefon", IBAN_CODE: "IBAN", CREDIT_CARD: "Kreditkarte", IP_ADDRESS: "IP-Adressen", DE_TAX_ID: "Steuer-ID", DE_VAT_ID: "USt-IdNr.", DE_ID_CARD: "Ausweisnummer", DE_SOCIAL_SECURITY: "SV-Nummer", DATE_OF_BIRTH: "Geburtsdatum", URL: "Links" };
+    const guard = x.id === "guard" ? `<div class="opts"><span class="small muted">Alle Benutzer</span>${gmode("mode", st.mode)}
+        <span class="small muted">Admins</span>${gmode("admins", st.admins || "", "wie alle")}
+        <select data-gd="scope"><option value="new"${st.scope !== "all" ? " selected" : ""}>nur der neue Text</option><option value="all"${st.scope === "all" ? " selected" : ""}>das ganze Gespräch</option></select>
+        <select data-gd="fail" title="Wenn die Prüfung nicht antwortet"><option value="open"${st.fail !== "closed" ? " selected" : ""}>bei Ausfall: durchlassen</option><option value="closed"${st.fail === "closed" ? " selected" : ""}>bei Ausfall: Nachricht ablehnen</option></select></div>
+      <div class="opts"><span class="small muted">Gruppen</span>
+        <label class="small muted">maskieren und sperren <input type="text" data-gd="groups_block" title="Gruppen: maskieren und sperren (Komma zwischen Gruppen)" value="${esc(st.groups_block || "")}" placeholder="z. B. Personal, Buchhaltung" style="min-width:200px"></label>
+        <label class="small muted">maskieren <input type="text" data-gd="groups_mask" title="Gruppen: maskieren (Komma zwischen Gruppen)" value="${esc(st.groups_mask || "")}" placeholder="Gruppen" style="min-width:130px"></label>
+        <label class="small muted">nur melden <input type="text" data-gd="groups_report" title="Gruppen: nur melden (Komma zwischen Gruppen)" value="${esc(st.groups_report || "")}" placeholder="Gruppen" style="min-width:130px"></label>
+        <label class="small muted">ohne Prüfung <input type="text" data-gd="groups_off" title="Gruppen: ohne Prüfung (Komma zwischen Gruppen)" value="${esc(st.groups_off || "")}" placeholder="Gruppen" style="min-width:130px"></label></div>
+      <div class="opts"><span class="small muted">Datenarten</span>${(x.entities_all || []).map((e) => `<label class="small"><input type="checkbox" data-gde="${e}"${ents.has(e) ? " checked" : ""}> ${esc(ENT_DE[e] || e)}</label>`).join("")}</div>
+      <div class="opts"><label class="small" title="Wie sicher die Erkennung sein muss (0,1 bis 0,99). Höher: weniger Fehlalarme, aber mehr übersehen.">Schwelle <input type="number" data-gd="threshold" min="0.1" max="0.99" step="0.05" value="${esc(String(st.threshold ?? 0.6))}" style="max-width:70px"></label>
+        <input type="text" data-gd="allow" value="${esc(st.allow || "")}" placeholder="nie maskieren: z. B. Firmenname, Standorte (Komma)" style="min-width:300px">
+        <label class="small"><input type="checkbox" data-gd="injection"${st.injection !== false ? " checked" : ""}> Prompt-Injections erkennen</label>
+        <label class="small"><input type="checkbox" data-gd="notify"${st.notify !== false ? " checked" : ""}> dem Benutzer zeigen, was maskiert wurde</label></div>
+      <div class="opts"><textarea data-gd="patterns" rows="2" placeholder="eigene Injection-Muster, je Zeile ein regulärer Ausdruck (optional)" style="min-width:420px">${esc(st.patterns || "")}</textarea></div>
+      <div class="opts"><label class="small"><input type="checkbox" data-gd="myrmid"${st.myrmid ? " checked" : ""}> auch für MyrmidLM bereitstellen (Prüfhaken)</label>
+        <label class="small">Port <input type="number" data-gd="port" min="1024" max="65535" value="${esc(String(st.port || 8096))}" style="max-width:80px"></label>
+        <button class="btn small" onclick="solGuard()">Speichern</button></div>
+      ${x.enabled && st.myrmid && x.guard_url ? `<p class="hint">In MyrmidLM unter <b>Zugänge → Prüfhaken</b> eintragen: Adresse <code>${esc(x.guard_url)}</code>, Token <code>${esc(x.guard_key || "")}</code>. Dann prüft MyrmidLM auch Anfragen, die nicht über Open WebUI kommen (z. B. API-Keys für Claude Code).</p>` : ""}
+      ${fltState}
+      <p class="hint" style="margin-top:6px">Formica richtet in Open WebUI den Filter „Formica Datenschutz“ für alle Modelle ein (auch Hermes). Er schickt, was ein Benutzer schreibt, an die Prüfung (Microsoft Presidio mit deutschem Sprachmodell, läuft hier, nichts verlässt den Server). <b>maskieren</b>: gefundene Daten werden durch Platzhalter wie &lt;IBAN&gt; oder &lt;PERSON&gt; ersetzt, bevor das Modell sie sieht; <b>maskieren und sperren</b>: zusätzlich werden Nachrichten mit erkannter Prompt-Injection abgelehnt. Bei mehreren Gruppen gilt die strengste. Grenzen: Inhalte hochgeladener Dokumente und Antworten von Werkzeugen (Mail, DocuWare) prüft der Filter nicht, die Namenserkennung irrt sich gelegentlich, und die Injection-Erkennung arbeitet mit Mustern, nicht mit einem eigenen Modell.</p>` : "";
+    const langfuse = x.id === "langfuse" ? `<div class="opts"><span class="small muted">Melden</span>
+        <select data-lf="content"><option value="metadata"${st.content !== "full" ? " selected" : ""}>nur Kennzahlen (ohne Inhalte)</option><option value="full"${st.content === "full" ? " selected" : ""}>mit Frage und Antwort</option></select>
+        <select data-lf="users"><option value="email"${(st.users || "email") === "email" ? " selected" : ""}>Benutzer mit E-Mail</option><option value="id"${st.users === "id" ? " selected" : ""}>Benutzer nur als Kennung</option><option value="none"${st.users === "none" ? " selected" : ""}>ohne Benutzer</option></select>
+        <input type="text" data-lf="groups" value="${esc(st.groups || "")}" placeholder="nur diese Gruppen (leer = alle)" style="min-width:220px">
+        <input type="email" data-lf="admin_email" value="${esc(st.admin_email || "")}" placeholder="Anmeldung an Langfuse (E-Mail)" style="min-width:200px" title="Gilt nur beim allerersten Start von Langfuse">
+        <button class="btn small" onclick="solLangfuse()">Speichern</button></div>
+      ${x.enabled ? `<p class="hint">Anmeldung an Langfuse: <code>${esc(x.lf_login || "")}</code> mit Passwort <code>${esc(x.lf_password || "")}</code> (beim ersten Start angelegt, danach in Langfuse änderbar; weitere Benutzer lädt man in Langfuse ein).</p>` : ""}
+      ${fltState}
+      <p class="hint" style="margin-top:6px">Langfuse (MIT-Lizenz) läuft hier mit eigenen Datenbanken (PostgreSQL, ClickHouse, Redis, MinIO), etwa 2 bis 3 GB RAM. Der Filter „Formica Langfuse“ in Open WebUI meldet jede Antwort im Hintergrund: Modell, Dauer, Token, Chat und Benutzer; mit „mit Frage und Antwort“ auch die Inhalte, nach der Datenschutz-Prüfung (maskierte Daten bleiben maskiert). <b>Vor dem Einschalten mit Inhalten bitte Datenschutz und Betriebsrat einbinden.</b> Eine automatische Löschfrist bietet Langfuse ohne Enterprise-Lizenz nicht. Hermes erscheint als ein Schritt je Antwort; seine einzelnen Werkzeugaufrufe sieht Langfuse nicht.</p>` : "";
     const genui = x.id === "genui" ? `<div class="opts"><span class="small muted">Renderer</span>
         <select data-gu="source"><option value="local"${st.source !== "cdn" ? " selected" : ""}>von diesem Server (ohne Internet)</option><option value="cdn"${st.source === "cdn" ? " selected" : ""}>vom CDN (jsDelivr)</option></select>
         <label class="small"><input type="checkbox" data-gu="default_on"${st.default_on !== false ? " checked" : ""}> in allen Modellen eingeschaltet</label>
@@ -1314,7 +1351,7 @@ async function loadSolutions() {
         ${custom}
         <label class="toggle" title="${x.core ? "Kern von Formica, immer aktiv" : x.enabled ? "Deaktivieren" : "Aktivieren"}"><input type="checkbox" ${x.enabled ? "checked" : ""} ${x.core ? "disabled" : ""} onchange="solToggle('${x.id}', this.checked)"><i></i></label></div>
       ${x.enabled ? `<div class="members">${x.members.map((m) => `<span title="${esc(m.image)}"><span class="dot ${m.state === "running" || (m.state === "exited" && /-(init|model)$/.test(m.name)) ? "ok" : m.state === "aus" ? "" : "bad"}"></span>${esc(m.label)}</span>`).join("")}</div>` : ""}
-      ${routing}${whisper}${files}${images}${hermes}${hindsight}${genui}${m365}${docuware}${terminal}${radar}${n8nTools}</div>`;
+      ${routing}${whisper}${files}${images}${hermes}${hindsight}${guard}${langfuse}${genui}${m365}${docuware}${terminal}${radar}${n8nTools}</div>`;
   }).join("");
   imVis(); hmVis(); hsVis();
 }
@@ -1450,6 +1487,20 @@ async function genuiSync() {
   const r = await api("/api/genui/sync", {});
   if (!r.ok) return alert(r.error);
   switchTab("overview"); pollJob();
+}
+async function solGuard() {
+  const settings = {};
+  document.querySelectorAll("[data-gd]").forEach((e) => { settings[e.dataset.gd] = e.type === "checkbox" ? e.checked : e.value; });
+  settings.entities = [...document.querySelectorAll("[data-gde]")].filter((e) => e.checked).map((e) => e.dataset.gde).join(",");
+  const r = await api("/api/solution/guard", { settings });
+  if (!r.ok) return alert(r.error);
+  await apply(false);
+}
+async function solLangfuse() {
+  const settings = {}; document.querySelectorAll("[data-lf]").forEach((e) => { settings[e.dataset.lf] = e.value; });
+  const r = await api("/api/solution/langfuse", { settings });
+  if (!r.ok) return alert(r.error);
+  await apply(false);
 }
 async function solHindsight() {
   const settings = {}; document.querySelectorAll("[data-hs]").forEach((e) => { settings[e.dataset.hs] = e.value; });
