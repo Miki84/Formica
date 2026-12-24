@@ -1326,7 +1326,8 @@ async function loadSolutions() {
       ${fltState}
       <p class="hint" style="margin-top:6px">Formica richtet in Open WebUI den Filter „Formica Datenschutz“ für alle Modelle ein (auch Hermes). Er schickt, was ein Benutzer schreibt, an die Prüfung (Microsoft Presidio mit deutschem Sprachmodell, läuft hier, nichts verlässt den Server). <b>maskieren</b>: gefundene Daten werden durch Platzhalter wie &lt;IBAN&gt; oder &lt;PERSON&gt; ersetzt, bevor das Modell sie sieht; <b>maskieren und sperren</b>: zusätzlich werden Nachrichten mit erkannter Prompt-Injection abgelehnt. Bei mehreren Gruppen gilt die strengste. Grenzen: Inhalte hochgeladener Dokumente und Antworten von Werkzeugen (Mail, DocuWare) prüft der Filter nicht, die Namenserkennung irrt sich gelegentlich, und die Injection-Erkennung arbeitet mit Mustern, nicht mit einem eigenen Modell.</p>` : "";
     const infra = x.id === "infra" ? `<div class="opts"><span class="small muted">Freigegeben für</span>
-        <input type="text" data-inf="groups" value="${esc(st.groups || "")}" placeholder="Gruppen, z. B. IT (leer = nur Admins)" style="min-width:260px"></div>
+        <input type="text" data-inf="groups" value="${esc(st.groups || "")}" placeholder="Gruppen, z. B. IT (leer = nur Admins)" style="min-width:260px">
+        <label class="small" title="Hermes nutzt die Werkzeuge mit den Rechten seines Benutzers (gleiche Gruppen); nur mit Hermes in Formica (bereitstellen)"><input type="checkbox" data-inf="hermes"${st.hermes !== false ? " checked" : ""}> auch für Hermes</label></div>
       <div id="infra-conns">${(st.connections || []).map((c, i) => infraRow(x.infra_types, c, i)).join("")}</div>
       <div class="opts" style="margin-top:8px">${Object.entries(x.infra_types || {}).map(([k, l]) => `<button class="btn small" onclick="infraAdd('${k}')">+ ${esc(l)}</button>`).join("")}
         <button class="btn small" onclick="solInfra()">Speichern</button>${x.enabled ? `<button class="btn small" onclick="infraCalls()">Protokoll anzeigen</button>` : ""}</div>
@@ -1531,7 +1532,7 @@ function infraAdd(type) {
   $("infra-conns").append(tpl.content);
 }
 async function solInfra() {
-  const settings = { groups: document.querySelector('[data-inf="groups"]').value, connections: infraCollect() };
+  const settings = { groups: document.querySelector('[data-inf="groups"]').value, hermes: document.querySelector('[data-inf="hermes"]').checked, connections: infraCollect() };
   const r = await api("/api/solution/infra", { settings });
   if (!r.ok) return alert(r.error);
   await apply(false);
@@ -1545,7 +1546,7 @@ async function infraTest(id, btn) {
 }
 async function infraCalls() {
   const r = await api("/api/infra/calls");
-  const rows = (r.calls || []).slice(0, 100).map((c) => `<tr><td>${new Date(c.t * 1000).toLocaleString("de-DE")}</td><td>${esc(c.user || "")}</td><td><code>${esc(c.tool)}</code></td><td>${esc(c.verbindung || "")}</td><td><code>${esc(JSON.stringify(c.args || {})).slice(0, 120)}</code></td><td>${c.ok ? "ok" : `<span class="bad">${esc((c.fehler || "Fehler").slice(0, 80))}</span>`}</td><td>${c.ms} ms</td></tr>`).join("");
+  const rows = (r.calls || []).slice(0, 100).map((c) => `<tr><td>${new Date(c.t * 1000).toLocaleString("de-DE")}</td><td>${esc(c.user || "")}${c.via === "hermes" ? ' <span class="muted">(Hermes)</span>' : ""}</td><td><code>${esc(c.tool)}</code></td><td>${esc(c.verbindung || "")}</td><td><code>${esc(JSON.stringify(c.args || {})).slice(0, 120)}</code></td><td>${c.ok ? "ok" : `<span class="bad">${esc((c.fehler || "Fehler").slice(0, 80))}</span>`}</td><td>${c.ms} ms</td></tr>`).join("");
   $("infra-calls").innerHTML = rows ? `<table class="tbl small" style="margin-top:8px"><thead><tr><th>Zeit</th><th>Benutzer</th><th>Werkzeug</th><th>Verbindung</th><th>Parameter</th><th>Ergebnis</th><th>Dauer</th></tr></thead><tbody>${rows}</tbody></table>` : '<p class="hint">Noch keine Aufrufe.</p>';
 }
 async function solGuard() {

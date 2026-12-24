@@ -92,15 +92,22 @@ def jwt_user(token: str) -> str:
 
 
 def mcp_user(h) -> dict | None:
+    """Who calls: Open WebUI (service key + signed user) or the Hermes bridge (key derived for that user)."""
     auth = (h.headers.get("Authorization") or "")[7:].strip()
-    if not (MCP_KEY and hmac.compare_digest(auth, MCP_KEY) and JWT_SECRET and h.headers.get("X-OpenWebUI-User-Jwt")):
-        return None
-    try:
-        uid = jwt_user(h.headers["X-OpenWebUI-User-Jwt"])
-    except (PermissionError, ValueError, KeyError):
+    uid = h.headers.get("X-Infra-User") or ""
+    via = "chat"
+    if uid and MCP_KEY and hmac.compare_digest(
+            auth, hmac.new(MCP_KEY.encode(), ("hermes:" + uid).encode(), hashlib.sha256).hexdigest()):
+        via = "hermes"
+    elif MCP_KEY and hmac.compare_digest(auth, MCP_KEY) and JWT_SECRET and h.headers.get("X-OpenWebUI-User-Jwt"):
+        try:
+            uid = jwt_user(h.headers["X-OpenWebUI-User-Jwt"])
+        except (PermissionError, ValueError, KeyError):
+            return None
+    else:
         return None
     u = user_of(uid)
-    return {"id": uid, **u} if u else None
+    return {"id": uid, "via": via, **u} if u else None
 
 
 # ---------------------------------------------------------------------------
@@ -746,7 +753,7 @@ def shrink(obj) -> str:
 
 
 def record(user: dict, tool: str, args: dict, ok: bool, ms: int, err: str = "") -> None:
-    e = {"t": int(time.time()), "user": user.get("email") or user.get("id"), "tool": tool,
+    e = {"t": int(time.time()), "user": user.get("email") or user.get("id"), "via": user.get("via") or "chat", "tool": tool,
          "verbindung": args.get("verbindung") or "", "args": {k: v for k, v in args.items() if k != "verbindung"},
          "ok": ok, "ms": ms, "fehler": err[:300]}
     try:

@@ -1,5 +1,8 @@
 # Änderungen
 
+## 0.25.1
+- **Infrastruktur auch für Hermes** (Schalter „auch für Hermes“ in der Karte, Standard an): Hermes bekommt die Werkzeuge über die Hermes-Bridge, mit den Rechten seines Benutzers. Der Hub prüft wie im Chat dessen Gruppen, auch je Verbindung; wer im Chat keinen Zugriff hat, hat ihn auch in Hermes nicht. Im Protokoll steht bei solchen Aufrufen „(Hermes)“. Gilt für Hermes, den Formica bereitstellt (nicht für einen verbundenen).
+
 ## 0.25.0
 - **Infrastruktur (MCP-Hub)**, neue Lösung: ein eigener Container (MCP-Server, nur Standardbibliothek), über den der Chat die Infrastruktur abfragt. Mehrere Verbindungen je Art möglich (z. B. „Proxmox Keller“ und „Proxmox Firma“).
   - **Proxmox VE:** Übersicht (Cluster, Knoten, Gäste), Gäste mit Filter, Details eines Gastes (Disks, Netzwerk mit Firewall je Karte, Snapshots), Firewall-Prüfung (Gast und Netzwerkkarte), Backup-Prüfung (Jobs, Gäste ohne Job, letzte Sicherung), Speicher, Ceph, fehlgeschlagene Aufgaben, offene Updates und Zertifikate, alte Snapshots.

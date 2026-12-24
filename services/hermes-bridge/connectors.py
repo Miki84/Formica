@@ -34,6 +34,13 @@ NAMES = {"docuware": "DocuWare", "m365": "Microsoft 365"}
 # Ausschreibungs-Radar: no sign-in, the bridge tells the radar which user the profile belongs to
 RADAR_URL = (ENV("HB_RADAR_URL") or "").rstrip("/")
 RADAR_KEY = ENV("HB_RADAR_KEY") or ""
+# Infrastruktur (MCP-Hub, read-only): the same way, the hub checks the user's groups per connection
+INFRA_URL = (ENV("HB_INFRA_URL") or "").rstrip("/")
+INFRA_KEY = ENV("HB_INFRA_KEY") or ""
+# services the bridge passes through with a key derived for the user (no sign-in of their own)
+DIRECT = {name: (url, key, header, label) for name, url, key, header, label in (
+    ("radar", RADAR_URL, RADAR_KEY, "X-Radar-User", "Ausschreibungs-Radar"),
+    ("infra", INFRA_URL, INFRA_KEY, "X-Infra-User", "Infrastruktur")) if url and key}
 uid_of_profile = lambda profile: None  # noqa: E731 - set by the bridge (users.json)
 SERVICES = tuple(NAMES)
 LOCK = threading.Lock()
@@ -74,21 +81,23 @@ def mcp_block(profile: str | None) -> dict:
         out[f"mcp_servers.{svc}"] = ({
             "url": f"{SELF}/mcp/{svc}", "headers": {"Authorization": f"Bearer {profile_key(profile)}"},
             "timeout": 300, "connect_timeout": 30} if on else None)
-    out["mcp_servers.radar"] = ({
-        "url": f"{SELF}/mcp/radar", "headers": {"Authorization": f"Bearer {profile_key(profile)}"},
-        "timeout": 120, "connect_timeout": 30} if profile and RADAR_URL and RADAR_KEY else None)
+    for name in ("radar", "infra"):
+        out[f"mcp_servers.{name}"] = ({
+            "url": f"{SELF}/mcp/{name}", "headers": {"Authorization": f"Bearer {profile_key(profile)}"},
+            "timeout": 120, "connect_timeout": 30} if profile and name in DIRECT else None)
     return out
 
 
-def radar_mcp(h, method: str, raw: bytes, profile: str, send) -> None:
-    """Through to the radar for the user of this profile (the radar checks his groups)."""
+def direct_mcp(h, svc: str, method: str, raw: bytes, profile: str, send) -> None:
+    """Through to the radar or the infrastructure hub for the user of this profile (they check his groups)."""
+    url, key, header, label = DIRECT[svc]
     uid = uid_of_profile(profile)
     if not uid:
         return send(403, b'{"error":"Profil ohne Benutzer"}')
-    up = urllib.parse.urlsplit(RADAR_URL)
+    up = urllib.parse.urlsplit(url)
     c = http.client.HTTPConnection(up.hostname, up.port or 80, timeout=120)
-    headers = {"Authorization": "Bearer " + hmac.new(RADAR_KEY.encode(), ("hermes:" + uid).encode(),
-                                                     hashlib.sha256).hexdigest(), "X-Radar-User": uid}
+    headers = {"Authorization": "Bearer " + hmac.new(key.encode(), ("hermes:" + uid).encode(),
+                                                     hashlib.sha256).hexdigest(), header: uid}
     for k in ("Content-Type", "Accept", "Mcp-Session-Id", "Mcp-Protocol-Version"):
         if h.headers.get(k):
             headers[k] = h.headers[k]
@@ -99,7 +108,7 @@ def radar_mcp(h, method: str, raw: bytes, profile: str, send) -> None:
         r = c.getresponse()
         return send(r.status, r.read(), r.getheader("Content-Type") or "application/json")
     except (OSError, http.client.HTTPException) as e:
-        return send(502, json.dumps({"error": f"Ausschreibungs-Radar nicht erreichbar: {e}"}).encode())
+        return send(502, json.dumps({"error": f"{label} nicht erreichbar: {e}"}).encode())
     finally:
         c.close()
 
@@ -432,8 +441,8 @@ def handle_mcp(h, svc: str, method: str) -> None:
     n = int(h.headers.get("Content-Length") or 0)
     raw = h.rfile.read(n) if n else b""
     profile = profile_of_key((h.headers.get("Authorization") or "")[7:].strip())
-    if svc == "radar" and profile and RADAR_URL:
-        return radar_mcp(h, method, raw, profile, send)
+    if svc in DIRECT and profile:
+        return direct_mcp(h, svc, method, raw, profile, send)
     if svc not in CONN or not profile:
         return send(401, b'{"error":"invalid key"}')
     try:

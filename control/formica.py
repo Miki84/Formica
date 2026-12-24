@@ -681,7 +681,7 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                           "allow": "", "injection": True, "patterns": "", "myrmid": False, "port": 8096},
                 # groups: who sees the tools (empty = admins only); connections: [{id, type, name, url, token,
                 # verify_tls, ca_pem, groups, enabled}], tokens only here and in the hub's own config file
-                "infra": {"groups": "", "connections": []},
+                "infra": {"groups": "", "connections": [], "hermes": True},
                 # content: metadata (model, time, tokens, user) or full (with question and answer);
                 # groups: only these Open WebUI groups (empty = all); users: email | id | none
                 "langfuse": {"content": "metadata", "groups": "", "users": "email", "admin_email": ""},
@@ -1840,6 +1840,11 @@ def hermes_services(cfg: dict, active: list) -> dict:
     if deploy and "radar" in active and solution_conf(cfg, "radar")["settings"].get("chat_tool", True):
         # radar tools for Hermes through the bridge, which names the user (the radar checks his groups)
         env.update({"HB_RADAR_URL": "http://radar:8000", "HB_RADAR_KEY": s["radar_key"],
+                    "HB_SELF_URL": "http://hermes-bridge:8650"})
+    if deploy and "infra" in active and infra_connections(cfg) and \
+            solution_conf(cfg, "infra")["settings"].get("hermes", True):
+        # the infrastructure tools for Hermes through the bridge, which names the user (the hub checks his groups)
+        env.update({"HB_INFRA_URL": "http://infra:8000", "HB_INFRA_KEY": s["infra_key"],
                     "HB_SELF_URL": "http://hermes-bridge:8650"})
     connect = hermes_connect(cfg) if deploy else {}
     if connect:
@@ -5879,6 +5884,8 @@ class Handler(BaseHTTPRequestHandler):
                         if ds.get("hermes_client_secret") and ds["hermes_client_secret"] != "********":
                             st["hermes_client_secret"] = ds["hermes_client_secret"].strip()
                     if sid == "infra":
+                        if "hermes" in ds:
+                            st["hermes"] = ds["hermes"] in (True, "on", "true", "1")
                         if "groups" in ds:
                             st["groups"] = ", ".join(split_groups(str(ds["groups"] or "")))
                         if isinstance(ds.get("connections"), list):
