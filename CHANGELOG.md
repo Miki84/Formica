@@ -1,5 +1,16 @@
 # Änderungen
 
+## 0.25.0
+- **Infrastruktur (MCP-Hub)**, neue Lösung: ein eigener Container (MCP-Server, nur Standardbibliothek), über den der Chat die Infrastruktur abfragt. Mehrere Verbindungen je Art möglich (z. B. „Proxmox Keller“ und „Proxmox Firma“).
+  - **Proxmox VE:** Übersicht (Cluster, Knoten, Gäste), Gäste mit Filter, Details eines Gastes (Disks, Netzwerk mit Firewall je Karte, Snapshots), Firewall-Prüfung (Gast und Netzwerkkarte), Backup-Prüfung (Jobs, Gäste ohne Job, letzte Sicherung), Speicher, Ceph, fehlgeschlagene Aufgaben, offene Updates und Zertifikate, alte Snapshots.
+  - **Grafana:** Dashboards, Panels mit ihren Abfragen, aktive Alarme; **Prometheus** über die Datenquellen von Grafana (aktueller Wert oder Verlauf, zusammengefasst).
+  - **LibreNMS:** Geräte (auch nur ausgefallene), aktive Alarme, Ports eines Geräts, Ereignisprotokoll.
+  - **Forgejo:** Repos suchen, Dateien auflisten und lesen, Commits, Issues.
+  - **Nur lesend, doppelt:** Die Tokens sollen nur Leserechte haben (PVEAuditor, Viewer, Global Read, read:repository), und der Dienst sendet ohnehin nur GET-Anfragen an fest eingebaute Pfade. Es gibt kein Werkzeug zum Starten, Stoppen oder Ändern. „Verbindung testen“ zeigt, ob ein Token mehr darf.
+  - Die Tokens liegen nur in Formica und in einer Datei, die nur der Hub liest; Open WebUI und das Modell sehen sie nie.
+  - Das Werkzeug „Infrastruktur“ sehen nur Admins und die gewählten Gruppen; eine Verbindung kann auf eigene Gruppen beschränkt werden. Der Hub prüft den angemeldeten Benutzer selbst (signierte Kennung von Open WebUI).
+  - Jeder Aufruf wird protokolliert (Benutzer, Werkzeug, Verbindung, Parameter, Dauer, ohne Ergebnisse), in der Karte unter „Protokoll anzeigen“. Lange Antworten werden gekürzt, damit der Kontext des Modells nicht überläuft.
+
 ## 0.24.0
 - **Datenschutz-Prüfung** (neue Lösung, Microsoft Presidio mit deutschem spaCy-Modell, läuft auf diesem Server):
   - Der Filter „Formica Datenschutz“ in Open WebUI (für alle Modelle, auch Hermes) schickt, was ein Benutzer schreibt, vor dem Modell an die Prüfung. Gefundene Daten werden durch Platzhalter ersetzt, z. B. `<IBAN>`, `<PERSON>`, `<E-MAIL>`; der Benutzer sieht im Chat, was maskiert wurde.

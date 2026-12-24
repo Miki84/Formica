@@ -139,7 +139,8 @@ IMAGES = {
     "langfuse-clickhouse": "clickhouse/clickhouse-server:26.3.62.3",
     "langfuse-redis": "redis:7",
     "langfuse-minio": "cgr.dev/chainguard/minio",
-    "guard": "formica-guard:local",  # built from app/services/guard (Presidio + spaCy de_core_news_md)
+    "guard": "formica-guard:local",
+    "infra": "python:3.12-slim",  # runs app/services/infra/server.py (standard library only)  # built from app/services/guard (Presidio + spaCy de_core_news_md)
 }
 IMAGES_CUDA = "ghcr.io/leejet/stable-diffusion.cpp:master-cuda"
 
@@ -170,6 +171,7 @@ MODULES = [
     ("radar", "Ausschreibungs-Radar", "Holt öffentliche Ausschreibungen, bewertet sie mit dem Sprachmodell, Portal unter /radar/", True),
     ("hindsight-db", "Hindsight-Datenbank", "PostgreSQL mit pgvector für das Langzeitgedächtnis", True),
     ("hindsight", "Hindsight", "Langzeitgedächtnis für Hermes (Fakten, Personen, Zusammenhänge), mit Oberfläche", True),
+    ("infra", "Infrastruktur-Werkzeuge", "MCP-Server: Proxmox, Grafana/Prometheus, LibreNMS und Forgejo, nur lesend", True),
     ("guard", "Datenschutz-Prüfung", "Presidio: findet personenbezogene Daten und Prompt-Injections, maskiert vor dem Modell", True),
     ("langfuse-web", "Langfuse", "Oberfläche und Annahme der Traces", True),
     ("langfuse-worker", "Langfuse-Worker", "Verarbeitet die Traces im Hintergrund", True),
@@ -214,6 +216,9 @@ CATALOG = [
     {"id": "genui", "label": "Interaktive Antworten (OpenUI)", "icon": "spark",
      "desc": "Generative UI: Diagramme, Tabellen, Formulare und Karten direkt im Chat (Werkzeug für Open WebUI)",
      "services": []},
+    {"id": "infra", "label": "Infrastruktur (MCP-Hub)", "icon": "server",
+     "desc": "Proxmox, Grafana/Prometheus, LibreNMS und Forgejo im Chat, nur lesend; Schlüssel bleiben hier, nur für gewählte Gruppen, jeder Aufruf protokolliert",
+     "services": ["infra"]},
     {"id": "guard", "label": "Datenschutz-Prüfung", "icon": "shield",
      "desc": "Personenbezogene Daten (Namen, IBAN, E-Mail, Telefon …) maskieren, bevor das Modell sie sieht; Prompt-Injections melden oder sperren; je Gruppe einstellbar, auch für MyrmidLM",
      "services": ["guard"]},
@@ -427,7 +432,7 @@ def load_config() -> dict:
         for k in ("pg_password", "qdrant_key", "webui_secret", "searxng_secret", "files_key",
                   "hermes_key", "hermes_bridge_key", "hermes_jwt", "hindsight_db", "hindsight_key",
                   "hindsight_ui", "docuware_key", "terminal_key", "m365read_key", "radar_key",
-                  "guard_key", "langfuse_db", "langfuse_ch", "langfuse_redis", "langfuse_minio", "langfuse_salt",
+                  "guard_key", "infra_key", "langfuse_db", "langfuse_ch", "langfuse_redis", "langfuse_minio", "langfuse_salt",
                   "langfuse_auth", "langfuse_admin"):
             if not sec.get(k):
                 sec[k] = secrets.token_hex(24)  # hex: safe inside URLs
@@ -674,6 +679,9 @@ def solution_conf(cfg: dict, sid: str) -> dict:
                           "entities": "PERSON,EMAIL_ADDRESS,PHONE_NUMBER,IBAN_CODE,CREDIT_CARD,DE_TAX_ID,DE_VAT_ID,"
                                       "DE_ID_CARD,DE_SOCIAL_SECURITY,DATE_OF_BIRTH",
                           "allow": "", "injection": True, "patterns": "", "myrmid": False, "port": 8096},
+                # groups: who sees the tools (empty = admins only); connections: [{id, type, name, url, token,
+                # verify_tls, ca_pem, groups, enabled}], tokens only here and in the hub's own config file
+                "infra": {"groups": "", "connections": []},
                 # content: metadata (model, time, tokens, user) or full (with question and answer);
                 # groups: only these Open WebUI groups (empty = all); users: email | id | none
                 "langfuse": {"content": "metadata", "groups": "", "users": "email", "admin_email": ""},
@@ -1543,6 +1551,127 @@ def langfuse_services(cfg: dict) -> dict:
     }
 
 
+INFRA_TYPES = {"proxmox": "Proxmox VE", "grafana": "Grafana", "librenms": "LibreNMS", "forgejo": "Forgejo"}
+INFRA_DIR = STACK / "infra"
+
+
+def infra_connections(cfg: dict) -> list[dict]:
+    return [c for c in solution_conf(cfg, "infra")["settings"].get("connections") or [] if isinstance(c, dict)]
+
+
+def infra_write_config(cfg: dict) -> None:
+    """The hub's connections with their tokens: a file only the hub reads (never in the compose file)."""
+    internal = cfg["general"].get("internal_ca") or ""
+    conns = []
+    for c in infra_connections(cfg):
+        own = (c.get("ca_pem") or "").strip()
+        conns.append({**{k: c.get(k) for k in ("id", "type", "name", "url", "token", "enabled")},
+                      "verify_tls": c.get("verify_tls", True),
+                      "ca_pem": trust_bundle((own + "\n" + internal).strip()) if (own or internal) else "",
+                      "groups": [g.lower() for g in split_groups(c.get("groups") or "")]})
+    (INFRA_DIR / "config").mkdir(parents=True, exist_ok=True)
+    (INFRA_DIR / "log").mkdir(parents=True, exist_ok=True)
+    path = INFRA_DIR / "config" / "connections.json"
+    text = json.dumps({"connections": conns}, ensure_ascii=False, indent=1)
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text)  # in place: mounted into the hub
+    os.chmod(path, 0o600)
+    if not (INFRA_DIR / "config" / "access.json").exists():
+        (INFRA_DIR / "config" / "access.json").write_text('{"users": {}}\n')
+
+
+def infra_access(log=None) -> bool:
+    """Who may use the hub: admins and members of its groups (inherited ones too), with their groups for the
+    connections that have groups of their own."""
+    cfg = load_config()
+    ic = solution_conf(cfg, "infra")
+    if not ic["enabled"]:
+        return True
+    allowed = {g.lower() for g in split_groups(ic["settings"].get("groups") or "")}
+    code, out = run(compose_cmd("exec", "-T", "postgres", "psql", "-U", "openwebui", "-d", "openwebui",
+                                "-At", "-F", "\t", "-c", RADAR_ACCESS_SQL), timeout=30)
+    if code != 0:
+        (log or print)("Infrastruktur, Zugriffe: Datenbank von Open WebUI nicht erreichbar: " + out.strip()[-200:])
+        return True
+    users = {}
+    for ln in out.splitlines():
+        f = ln.split("\t")
+        if len(f) != 5:
+            continue
+        uid, role, name, email, groups = f
+        gs = set(filter(None, groups.split("|")))
+        if role == "admin" or gs & allowed:
+            users[uid] = {"name": name, "email": email, "admin": role == "admin", "groups": sorted(gs)}
+    path = INFRA_DIR / "config" / "access.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    text = json.dumps({"users": users}, ensure_ascii=False, indent=1)
+    if not path.exists() or path.read_text() != text:
+        path.write_text(text)
+        if log:
+            log(f"Infrastruktur: {len(users)} Benutzer mit Zugriff")
+    return True
+
+
+def infra_service(cfg: dict) -> dict:
+    infra_write_config(cfg)
+    return {
+        "image": IMAGES["infra"], "restart": "unless-stopped", "networks": ["formica"],
+        "command": ["python3", "-u", "-I", "/app/server.py"],
+        "volumes": [str(HOME / "app" / "services" / "infra") + ":/app:ro", "./infra/config:/config:ro",
+                    "./infra/log:/log"],
+        "environment": {"INFRA_MCP_KEY": cfg["secrets"]["infra_key"], "INFRA_JWT_SECRET": cfg["secrets"]["hermes_jwt"]},
+        "read_only": True, "tmpfs": ["/tmp"],
+        "deploy": {"resources": {"limits": {"memory": "256m"}}},
+    }
+
+
+_INFRA_TEST = r"""
+import json, sys, urllib.request, os
+req = urllib.request.Request("http://127.0.0.1:8000/test", data=sys.stdin.read().encode(), method="POST",
+                             headers={"Authorization": "Bearer " + os.environ["INFRA_MCP_KEY"], "Content-Type": "application/json"})
+try:
+    print(urllib.request.urlopen(req, timeout=60).read().decode())
+except Exception as e:
+    print(json.dumps({"ok": False, "error": str(e)}))
+"""
+
+
+def infra_test(cfg: dict, cid: str) -> dict:
+    c = next((x for x in infra_connections(cfg) if x.get("id") == cid), None)
+    if not c:
+        return {"ok": False, "error": "Verbindung unbekannt"}
+    own = (c.get("ca_pem") or "").strip()
+    internal = cfg["general"].get("internal_ca") or ""
+    conn = {**c, "ca_pem": trust_bundle((own + "\n" + internal).strip()) if (own or internal) else "",
+            "verify_tls": c.get("verify_tls", True)}
+    try:
+        p = subprocess.run(compose_cmd("exec", "-T", "infra", "python3", "-I", "-c", _INFRA_TEST),
+                           input=json.dumps(conn), capture_output=True, text=True, timeout=90)
+    except (FileNotFoundError, subprocess.TimeoutExpired) as e:
+        return {"ok": False, "error": str(e)}
+    try:
+        return json.loads((p.stdout.strip().splitlines() or ["{}"])[-1])
+    except ValueError:
+        return {"ok": False, "error": ((p.stdout + p.stderr).strip()[-300:] or "Infrastruktur-Dienst läuft nicht: erst „Übernehmen“")}
+
+
+def infra_calls(limit: int = 200) -> list[dict]:
+    out = []
+    for f in (INFRA_DIR / "log" / "calls.jsonl", INFRA_DIR / "log" / "calls.jsonl.1"):
+        try:
+            lines = f.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for ln in reversed(lines):
+            try:
+                out.append(json.loads(ln))
+            except ValueError:
+                continue
+            if len(out) >= limit:
+                return out
+    return out
+
+
 def image_api(cfg: dict) -> tuple[str, str, str] | None:
     """The OpenAI image endpoint of the "Bilder erzeugen" solution (base URL, key, model), for agents.
     MyrmidLM answers /v1/images/generations also when Open WebUI talks ComfyUI to it."""
@@ -2043,6 +2172,16 @@ def render_compose(cfg: dict) -> dict:
         # the server acts for the user Open WebUI names: signed, so nobody else can claim to be him
         webui_env.update({"ENABLE_FORWARD_USER_INFO_HEADERS": "true",
                           "FORWARD_USER_INFO_HEADER_JWT_SECRET": s["hermes_jwt"]})
+    if "infra" in active and infra_connections(cfg):
+        # only the hub's groups see the tool (admins always); the hub checks again and per connection
+        tool_servers.append({
+            "type": "mcp", "url": "http://infra:8000/mcp", "path": "", "auth_type": "bearer", "key": s["infra_key"],
+            "config": {"enable": True, "access_grants": group_grants(split_groups(
+                solution_conf(cfg, "infra")["settings"].get("groups") or ""))},
+            "info": {"id": "formica-infra", "name": "Infrastruktur",
+                     "description": "Proxmox, Grafana/Prometheus, LibreNMS und Forgejo abfragen (nur lesend)"}})
+        webui_env.update({"ENABLE_FORWARD_USER_INFO_HEADERS": "true",
+                          "FORWARD_USER_INFO_HEADER_JWT_SECRET": s["hermes_jwt"]})
     rdc = solution_conf(cfg, "radar")["settings"]
     if "radar" in active and rdc.get("chat_tool", True):
         # only the groups that may read the radar see the tool (admins always); the radar checks again
@@ -2393,6 +2532,8 @@ def render_compose(cfg: dict) -> dict:
         services.update(hindsight_services(cfg))
     if "guard" in active:
         services["guard"] = guard_service(cfg)
+    if "infra" in active:
+        services["infra"] = infra_service(cfg)
     if "langfuse-web" in active:
         services.update(langfuse_services(cfg))
     if "hermes" in services and hermes_restricted(cfg):
@@ -2684,6 +2825,8 @@ def apply_stack(pull: bool = False) -> bool:
         steps.append(groups_sync)
     if solution_conf(cfg, "radar")["enabled"]:
         steps.append(radar_access)
+    if solution_conf(cfg, "infra")["enabled"]:
+        steps.append(infra_access)
     if user_sso(cfg):
         steps.append(user_names_fix)
     if hermes_sandbox(cfg):
@@ -3040,7 +3183,9 @@ def wanted_groups(cfg: dict) -> list[str]:
     n8n = [g for t in n8n_tools(cfg) for g in t["groups"]] if solution_conf(cfg, "n8n")["enabled"] else []
     rd = solution_conf(cfg, "radar")
     radar = split_groups(rd["settings"].get("view_groups") or "") if rd["enabled"] else []
-    return sorted(set(n8n) | set(terminal_groups(cfg)) | set(radar))
+    ic = solution_conf(cfg, "infra")
+    infra = split_groups(ic["settings"].get("groups") or "") if ic["enabled"] else []
+    return sorted(set(n8n) | set(terminal_groups(cfg)) | set(radar) | set(infra))
 
 
 UUID_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
@@ -3938,7 +4083,9 @@ def solutions_status(cfg: dict) -> list[dict]:
                     "routing": sc["routing"] if cat.get("web") else None,
                     "settings": {**{k: (("********" if v else "") if k in ("client_secret", "password", "hermes_client_secret") else
                                         [{**t, "key": "********" if t.get("key") else ""} for t in v]
-                                        if k == "tools" and isinstance(v, list) else v)
+                                        if k == "tools" and isinstance(v, list) else
+                                        [{**t, "token": "********" if t.get("token") else ""} for t in v]
+                                        if k == "connections" and isinstance(v, list) else v)
                                     for k, v in sc["settings"].items() if k != "key"},
                                  **({"key_set": bool(sc["settings"].get("key"))} if "key" in sc["settings"] else {})},
                     "url": webui_url(cfg) if cat["id"] == "chat" else webui_url(cfg).rstrip("/") + "/radar/"
@@ -3947,6 +4094,7 @@ def solutions_status(cfg: dict) -> list[dict]:
                     **({"agent_url": hermes_agent_url(cfg)} if cat["id"] == "hermes" else {}),
                     **({"ui_key": cfg["secrets"]["hindsight_ui"]} if cat["id"] == "hindsight" else {}),
                     **({"filter": functions_state().get(cat["id"]) or {}} if cat["id"] in FORMICA_FILTERS else {}),
+                    **({"infra_types": INFRA_TYPES} if cat["id"] == "infra" else {}),
                     **({"guard_url": guard_myrmid_url(cfg), "guard_key": cfg["secrets"]["guard_key"],
                         "entities_all": GUARD_ENTITIES} if cat["id"] == "guard" else {}),
                     **({"lf_login": langfuse_admin_email(cfg), "lf_password": cfg["secrets"]["langfuse_admin"]}
@@ -4513,6 +4661,11 @@ def cleanup_watch() -> None:
                     radar_access()
             except Exception as e:  # noqa: BLE001
                 log(f"Ausschreibungs-Radar, Zugriffe: {e}")
+            try:
+                if solution_conf(cfg, "infra")["enabled"] and cfg.get("applied"):
+                    infra_access()
+            except Exception as e:  # noqa: BLE001
+                log(f"Infrastruktur, Zugriffe: {e}")
             auto = cfg["cleanup"].get("auto", True)
             new_version = (CLEANUP_MARK.read_text().strip() if CLEANUP_MARK.exists() else "") != version()
             d = disk_state()
@@ -5154,6 +5307,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(200, {"services": services_status(), "job": JOB.state()})
         if path == "/api/job":
             return self._json(200, JOB.state())
+        if path == "/api/infra/calls":
+            return self._json(200, {"calls": infra_calls()})
         if path == "/api/solutions":
             cfg = load_config()
             return self._json(200, {"solutions": solutions_status(cfg), "whisper_models": WHISPER_MODELS,
@@ -5441,6 +5596,8 @@ class Handler(BaseHTTPRequestHandler):
                   f"gültig bis {time.strftime('%d.%m.%Y', time.localtime(info.get('expires') or 0))}) von {sess['user']}",
                   source="sicherheit")
             return self._json(200, {"ok": True, "cert": info})
+        if path == "/api/infra/test":
+            return self._json(200, infra_test(load_config(), str(data.get("id") or "")))
         if path == "/api/genui/sync":
             if not JOB.start("OpenUI einrichten", [openui_sync]):
                 return self._json(409, {"error": "Es läuft bereits ein Vorgang."})
@@ -5721,6 +5878,38 @@ class Handler(BaseHTTPRequestHandler):
                             st["hermes_client_id"] = str(ds["hermes_client_id"]).strip()
                         if ds.get("hermes_client_secret") and ds["hermes_client_secret"] != "********":
                             st["hermes_client_secret"] = ds["hermes_client_secret"].strip()
+                    if sid == "infra":
+                        if "groups" in ds:
+                            st["groups"] = ", ".join(split_groups(str(ds["groups"] or "")))
+                        if isinstance(ds.get("connections"), list):
+                            old = {c.get("id"): c for c in st.get("connections") or [] if isinstance(c, dict)}
+                            new, names = [], set()
+                            for c in ds["connections"][:50]:
+                                if not isinstance(c, dict):
+                                    continue
+                                t = str(c.get("type") or "")
+                                name = str(c.get("name") or "").strip()[:60]
+                                url = str(c.get("url") or "").strip().rstrip("/")
+                                if t not in INFRA_TYPES:
+                                    return self._json(400, {"error": "Art: " + ", ".join(INFRA_TYPES.values())})
+                                if not name or name.lower() in names:
+                                    return self._json(400, {"error": f"Jede Verbindung braucht einen eigenen Namen ({name or 'leer'})"})
+                                if not re.match(r"^https?://[^\s/]+", url):
+                                    return self._json(400, {"error": f"{name}: Adresse mit https://, z. B. https://pve1.domain.de:8006"})
+                                names.add(name.lower())
+                                cid = str(c.get("id") or "") if str(c.get("id") or "") in old else secrets.token_hex(4)
+                                tok = INVISIBLE.sub("", str(c.get("token") or "")).strip() if c.get("token") and c.get("token") != "********" \
+                                    else (old.get(cid) or {}).get("token", "")
+                                if t == "proxmox" and tok and not re.match(r"^[^@\s]+@[^!\s]+![^=\s]+=\S+$", tok):
+                                    return self._json(400, {"error": f"{name}: Proxmox-Token als benutzer@realm!tokenname=geheimnis"})
+                                pem = str(c.get("ca_pem") or "").strip()
+                                if pem and "BEGIN CERTIFICATE" not in pem:
+                                    return self._json(400, {"error": f"{name}: Zertifikat im PEM-Format (-----BEGIN CERTIFICATE-----)"})
+                                new.append({"id": cid, "type": t, "name": name, "url": url, "token": tok,
+                                            "verify_tls": c.get("verify_tls", True) not in (False, "false", "0", "off"),
+                                            "ca_pem": pem, "groups": ", ".join(split_groups(str(c.get("groups") or ""))),
+                                            "enabled": c.get("enabled", True) not in (False, "false", "0", "off")})
+                            st["connections"] = new
                     if sid == "guard":
                         for k in ("mode", "admins"):
                             if k in ds:
